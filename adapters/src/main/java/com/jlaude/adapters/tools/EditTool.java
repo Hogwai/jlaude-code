@@ -1,0 +1,55 @@
+package com.jlaude.adapters.tools;
+
+import com.fasterxml.jackson.databind.ObjectMapper;
+import com.jlaude.domain.model.PermissionLevel;
+import com.jlaude.domain.model.ToolError;
+import com.jlaude.domain.model.ToolResult;
+import com.jlaude.domain.model.ToolSuccess;
+import com.jlaude.ports.Tool;
+import com.jlaude.ports.ToolContext;
+
+import java.io.IOException;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
+
+public class EditTool implements Tool {
+    private static final ObjectMapper MAPPER = new ObjectMapper();
+
+    @Override public String name() { return "edit"; }
+    @Override public String displayName() { return "Edit"; }
+    @Override public String description() { return "Performs exact string replacements in files."; }
+    @Override public String inputSchema() {
+        return "{\"type\":\"object\",\"properties\":{\"file_path\":{\"type\":\"string\"},\"old_string\":{\"type\":\"string\"},\"new_string\":{\"type\":\"string\"},\"replace_all\":{\"type\":\"boolean\",\"default\":false}},\"required\":[\"file_path\",\"old_string\",\"new_string\"]}";
+    }
+    @Override public PermissionLevel requiredPermission() { return PermissionLevel.ASK_USER; }
+
+    @Override
+    public ToolResult execute(String input, ToolContext context) {
+        try {
+            var node = MAPPER.readTree(input);
+            var filePath = Path.of(node.get("file_path").asText());
+            var oldString = node.get("old_string").asText();
+            var newString = node.get("new_string").asText();
+            boolean replaceAll = node.has("replace_all") && node.get("replace_all").asBoolean();
+
+            if (!Files.exists(filePath)) return new ToolError("File not found: " + filePath);
+            var content = Files.readString(filePath);
+            if (!content.contains(oldString)) return new ToolError("old_string not found in " + filePath);
+
+            if (!replaceAll) {
+                int first = content.indexOf(oldString);
+                int second = content.indexOf(oldString, first + 1);
+                if (second != -1) return new ToolError("old_string is not unique in " + filePath + ". Use replace_all or provide more context.");
+            }
+
+            var updated = replaceAll
+                    ? content.replace(oldString, newString)
+                    : content.replaceFirst(Pattern.quote(oldString), Matcher.quoteReplacement(newString));
+
+            Files.writeString(filePath, updated);
+            return new ToolSuccess("File edited: " + filePath);
+        } catch (IOException e) { return new ToolError("Failed to edit file: " + e.getMessage()); }
+    }
+}
