@@ -1,0 +1,17 @@
+[versions]
+anthropic = "2.18.0"
+jline = "3.28.0"
+lanterna = "3.1.2"
+jackson = "2.18.3"
+junit = "5.11.4"
+assertj = "3.27.3"
+
+[libraries]
+anthropic-java = { module = "com.anthropic:anthropic-java", version.ref = "anthropic" }
+jline-terminal = { module = "org.jline:jline-terminal", version.ref = "jline" }
+jline-reader = { module = "org.jline:jline-reader", version.ref = "jline" }
+jline-terminal-jni = { module = "org.jline:jline-terminal-jni", version.ref = "jline" }
+lanterna = { module = "com.googlecode.lanterna:lanterna", version.ref = "lanterna" }
+jackson-databind = { module = "com.fasterxml.jackson.core:jackson-databind", version.ref = "jackson" }
+junit-jupiter = { module = "org.junit.jupiter:junit-jupiter", version.ref = "junit" }
+assertj-core = { module = "org.assertj:assertj-core", version.ref = "assertj" }
