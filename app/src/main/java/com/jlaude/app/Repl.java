@@ -8,8 +8,9 @@ import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
+import java.util.concurrent.atomic.AtomicBoolean;
 
-public class Repl {
+public class Repl implements AutoCloseable {
     private final TerminalInput input;
     private final TerminalOutput output;
     private final LlmClient llm;
@@ -19,6 +20,7 @@ public class Repl {
     private final TokenBudget budget;
     private final String model;
     private final List<Message> history = new ArrayList<>();
+    private final AtomicBoolean cancelled = new AtomicBoolean(false);
 
     public Repl(TerminalInput input, TerminalOutput output, LlmClient llm,
                 ToolRegistry tools, PermissionHandler permissions,
@@ -33,8 +35,28 @@ public class Repl {
         this.model = model;
     }
 
+    @Override
+    public void close() {
+        if (llm instanceof AutoCloseable ac) {
+            try {
+                ac.close();
+            } catch (Exception _) {
+            }
+        }
+        if (input instanceof AutoCloseable ac) {
+            try {
+                ac.close();
+            } catch (Exception _) {
+            }
+        }
+    }
+
     public void run() {
         output.renderText("Welcome to Jlaude Code. Type your message or Ctrl+D to exit.\n");
+        if (input instanceof JLineTerminalInput jli) {
+            jli.getTerminal()
+               .handle(org.jline.terminal.Terminal.Signal.INT, _ -> cancelled.set(true));
+        }
         while (true) {
             output.renderInputZone(currentDirectory(), model);
             String userInput;
@@ -66,7 +88,8 @@ public class Repl {
 
     private void converse() {
         while (true) {
-            var params = new QueryParams(List.copyOf(history), tools.allDefinitions(), systemPrompt, budget);
+            cancelled.set(false);
+            var params = new QueryParams(List.copyOf(history), tools.allDefinitions(), systemPrompt, budget, cancelled);
             var events = new ArrayList<StreamEvent>();
             var textBuffer = new StringBuilder();
             var toolNames = new HashMap<String, String>();
@@ -74,9 +97,7 @@ public class Repl {
             output.renderSpinner("Thinking...");
             llm.stream(params, event -> {
                 events.add(event);
-                if (output instanceof com.jlaude.adapters.terminal.AnsiTerminalOutput ansi) {
-                    ansi.pulse();
-                }
+                output.pulse();
                 switch (event) {
                     case TextDelta td -> {
                         output.clearSpinner();
@@ -110,8 +131,14 @@ public class Repl {
                 }
             });
 
+            if (cancelled.get()) {
+                output.clearSpinner();
+                output.renderText("\n[Cancelled]");
+                break;
+            }
+
             var completeEvent = events.stream()
-                    .filter(e -> e instanceof QueryComplete)
+                                      .filter(QueryComplete.class::isInstance)
                     .map(e -> (QueryComplete) e)
                     .findFirst();
             if (completeEvent.isEmpty()) break;
@@ -120,23 +147,23 @@ public class Repl {
             history.add(assistantMsg);
 
             var toolUses = assistantMsg.blocks().stream()
-                    .filter(b -> b instanceof ToolUseBlock)
+                                       .filter(ToolUseBlock.class::isInstance)
                     .map(b -> (ToolUseBlock) b)
                     .toList();
             if (toolUses.isEmpty()) break;
 
-            var resultTexts = new ArrayList<String>();
+            var toolResultBlocks = new ArrayList<ToolResultBlock>();
             for (var toolUse : toolUses) {
                 var tool = tools.findByName(toolUse.toolName());
                 if (tool.isEmpty()) {
                     output.renderToolResult(new ToolError("Unknown tool: " + toolUse.toolName()));
-                    resultTexts.add("[Tool result for " + toolUse.toolId() + ": unknown tool]");
+                    toolResultBlocks.add(new ToolResultBlock(toolUse.toolId(), "Unknown tool: " + toolUse.toolName(), true));
                     continue;
                 }
                 var decision = permissions.request(tool.get(), toolUse.input());
                 if (decision == PermissionDecision.DENY) {
                     output.renderToolResult(new ToolError("Permission denied"));
-                    resultTexts.add("[Tool result for " + toolUse.toolId() + ": permission denied]");
+                    toolResultBlocks.add(new ToolResultBlock(toolUse.toolId(), "Permission denied", true));
                     continue;
                 }
                 output.renderSpinner("Running " + tool.get().displayName() + "...");
@@ -144,13 +171,13 @@ public class Repl {
                         new ToolContext(Path.of(System.getProperty("user.dir")), null, permissions));
                 output.clearSpinner();
                 output.renderToolResult(result);
-                var text = switch (result) {
-                    case ToolSuccess s -> s.output();
-                    case ToolError e -> "Error: " + e.error();
-                };
-                resultTexts.add("[Tool result for " + toolUse.toolId() + "]\n" + text);
+                switch ( result ) {
+                    case ToolSuccess s ->
+                            toolResultBlocks.add(new ToolResultBlock(toolUse.toolId(), s.output(), false));
+                    case ToolError e -> toolResultBlocks.add(new ToolResultBlock(toolUse.toolId(), e.error(), true));
+                }
             }
-            history.add(new UserMessage(String.join("\n", resultTexts)));
+            history.add(new ToolResultMessage(toolResultBlocks));
         }
     }
 }

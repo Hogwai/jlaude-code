@@ -17,7 +17,7 @@ import java.util.function.Consumer;
  * Keeps one process alive for multi-turn conversation with full context.
  * Manages tool permissions: user gets prompted on first use, can approve per-tool.
  */
-public final class ClaudeCliLlmClient implements LlmClient {
+public final class ClaudeCliLlmClient implements LlmClient, AutoCloseable {
 
     private static final ObjectMapper MAPPER = new ObjectMapper();
 
@@ -84,7 +84,7 @@ public final class ClaudeCliLlmClient implements LlmClient {
             // Read events until result
             var blocks = new ArrayList<ContentBlock>();
             var textBuffer = new StringBuilder();
-            readUntilResult(onEvent, blocks, textBuffer);
+            readUntilResult(onEvent, blocks, textBuffer, params.cancelled());
 
             if (!textBuffer.isEmpty()) {
                 blocks.add(new TextBlock(textBuffer.toString()));
@@ -100,9 +100,11 @@ public final class ClaudeCliLlmClient implements LlmClient {
     }
 
     private void readUntilResult(Consumer<StreamEvent> onEvent,
-                                  List<ContentBlock> blocks, StringBuilder textBuffer) throws IOException {
+                                 List<ContentBlock> blocks, StringBuilder textBuffer,
+                                 java.util.concurrent.atomic.AtomicBoolean cancelled) throws IOException {
         String line;
         while ((line = stdout.readLine()) != null) {
+            if (cancelled != null && cancelled.get()) return;
             if (line.isBlank()) continue;
             if (activityCallback != null) activityCallback.run();
 
@@ -179,7 +181,7 @@ public final class ClaudeCliLlmClient implements LlmClient {
         stdin.flush();
 
         // Continue reading the new turn
-        readUntilResult(onEvent, blocks, textBuffer);
+        readUntilResult(onEvent, blocks, textBuffer, null);
     }
 
     private void handleAssistantEvent(JsonNode node, Consumer<StreamEvent> onEvent,
@@ -296,6 +298,19 @@ public final class ClaudeCliLlmClient implements LlmClient {
 
     private void destroyProcess() {
         if (process != null) {
+            process.destroyForcibly();
+            process = null;
+        }
+    }
+
+    @Override
+    public void close() {
+        if (process != null && process.isAlive()) {
+            try {
+                stdin.close();
+                process.waitFor(3, java.util.concurrent.TimeUnit.SECONDS);
+            } catch (Exception _) {
+            }
             process.destroyForcibly();
             process = null;
         }

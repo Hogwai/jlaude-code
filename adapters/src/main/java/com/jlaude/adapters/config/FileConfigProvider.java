@@ -4,6 +4,7 @@ import com.fasterxml.jackson.annotation.JsonInclude;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.SerializationFeature;
 import com.jlaude.domain.model.PermissionLevel;
+import com.jlaude.ports.AuthMode;
 import com.jlaude.ports.ConfigProvider;
 import com.jlaude.ports.JlaudeConfig;
 
@@ -52,9 +53,16 @@ public class FileConfigProvider implements ConfigProvider {
             Optional<String> sysPrompt = node.has("systemPrompt") && !node.get("systemPrompt").isNull()
                     ? Optional.of(node.get("systemPrompt").asText())
                     : Optional.empty();
-            String authMode = node.has("authMode") && !node.get("authMode").isNull()
-                    ? node.get("authMode").asText()
-                    : null;
+            AuthMode authMode = null;
+            if (node.has("authMode") && !node.get("authMode")
+                                             .isNull()) {
+                authMode = switch ( node.get("authMode")
+                                        .asText() ) {
+                    case "oauth", "OAUTH" -> AuthMode.OAUTH;
+                    case "api_key", "API_KEY" -> AuthMode.API_KEY;
+                    default -> null;
+                };
+            }
 
             String permissionMode = node.has("permissionMode") && !node.get("permissionMode").isNull()
                     ? node.get("permissionMode").asText()
@@ -79,7 +87,8 @@ public class FileConfigProvider implements ConfigProvider {
                     sp -> node.put("systemPrompt", sp),
                     () -> node.putNull("systemPrompt"));
             if (config.authMode() != null) {
-                node.put("authMode", config.authMode());
+                node.put("authMode", config.authMode()
+                                           .name());
             }
             if (config.permissionMode() != null) {
                 node.put("permissionMode", config.permissionMode());

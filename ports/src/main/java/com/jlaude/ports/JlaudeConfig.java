@@ -10,7 +10,7 @@ public record JlaudeConfig(
         String model,
         Map<String, PermissionLevel> toolPermissions,
         Optional<String> systemPrompt,
-        String authMode,
+        AuthMode authMode,
         String permissionMode
 ) {
     public String effectivePermissionMode() {

@@ -23,11 +23,16 @@ public class MarkdownRenderer {
     private static final Pattern HORIZONTAL_RULE = Pattern.compile("^---+$", Pattern.MULTILINE);
 
     public String toAnsi(String markdown) {
-        var result = markdown;
-
-        // Code blocks first (protect content inside)
-        result = CODE_BLOCK.matcher(result).replaceAll(m ->
-                DIM + "  " + m.group(1).stripTrailing().replace("\n", "\n  ") + RESET);
+        // Extract code blocks into placeholders to protect their content
+        var codeBlocks = new java.util.ArrayList<String>();
+        var result = CODE_BLOCK.matcher(markdown)
+                               .replaceAll(m -> {
+                                   int index = codeBlocks.size();
+                                   codeBlocks.add(DIM + "  " + m.group(1)
+                                                                .stripTrailing()
+                                                                .replace("\n", "\n  ") + RESET);
+                                   return "\0CODEBLOCK_" + index + "\0";
+                               });
 
         // Headings
         result = HEADING.matcher(result).replaceAll(m -> {
@@ -42,7 +47,7 @@ public class MarkdownRenderer {
         // Horizontal rules
         result = HORIZONTAL_RULE.matcher(result).replaceAll(DIM + "─".repeat(40) + RESET);
 
-        // Links: [text](url) → text (underlined)
+        // Links
         result = LINK.matcher(result).replaceAll(m -> UNDERLINE + CYAN + m.group(1) + RESET);
 
         // Inline code
@@ -57,8 +62,13 @@ public class MarkdownRenderer {
         // Bullets
         result = BULLET.matcher(result).replaceAll(m -> m.group(1) + GREEN + "  • " + RESET);
 
-        // Numbered lists (keep the number)
+        // Numbered lists
         result = NUMBERED.matcher(result).replaceAll(m -> m.group(1) + "  " + m.group(0).trim() + " ");
+
+        // Restore code blocks
+        for (int i = 0; i < codeBlocks.size(); i++) {
+            result = result.replace("\0CODEBLOCK_" + i + "\0", codeBlocks.get(i));
+        }
 
         return result;
     }

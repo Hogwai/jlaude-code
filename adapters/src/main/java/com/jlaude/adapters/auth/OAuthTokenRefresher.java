@@ -16,12 +16,12 @@ public final class OAuthTokenRefresher {
     private static final String TOKEN_URL = "https://platform.claude.com/v1/oauth/token";
     private static final String CLIENT_ID = "9d1c250a-e61b-44d9-88ed-5944d1962f5e";
     private static final ObjectMapper MAPPER = new ObjectMapper();
+    private static final HttpClient HTTP_CLIENT = HttpClient.newHttpClient();
 
     private OAuthTokenRefresher() {}
 
     public static OAuthCredentials refresh(String refreshToken) {
         try {
-            var httpClient = HttpClient.newHttpClient();
             var body = buildRefreshBody(refreshToken);
             var request = HttpRequest.newBuilder()
                     .uri(URI.create(TOKEN_URL))
@@ -29,7 +29,7 @@ public final class OAuthTokenRefresher {
                     .POST(HttpRequest.BodyPublishers.ofString(body))
                     .build();
 
-            var response = httpClient.send(request, HttpResponse.BodyHandlers.ofString());
+            var response = HTTP_CLIENT.send(request, HttpResponse.BodyHandlers.ofString());
             if (response.statusCode() != 200) {
                 throw new OAuthRefreshException(
                         "Token refresh failed (HTTP " + response.statusCode() + "): " + response.body());

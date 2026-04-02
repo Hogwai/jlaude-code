@@ -31,6 +31,32 @@ class DomainModelTest {
     }
 
     @Test
+    void toolResultBlockIsContentBlock() {
+        var block = new ToolResultBlock("tool-1", "file contents here", false);
+        assertThat(block).isInstanceOf(ContentBlock.class);
+        assertThat(block.toolUseId()).isEqualTo("tool-1");
+        assertThat(block.content()).isEqualTo("file contents here");
+        assertThat(block.isError()).isFalse();
+    }
+
+    @Test
+    void toolResultBlockErrorCase() {
+        var block = new ToolResultBlock("tool-2", "not found", true);
+        assertThat(block.isError()).isTrue();
+    }
+
+    @Test
+    void toolResultMessageIsMessage() {
+        var blocks = List.of(
+                new ToolResultBlock("t1", "output1", false),
+                new ToolResultBlock("t2", "error", true)
+        );
+        var msg = new ToolResultMessage(blocks);
+        assertThat(msg).isInstanceOf(Message.class);
+        assertThat(msg.toolResults()).hasSize(2);
+    }
+
+    @Test
     void toolResultHierarchyIsSealed() {
         var success = new ToolSuccess("output");
         var error = new ToolError("something went wrong");

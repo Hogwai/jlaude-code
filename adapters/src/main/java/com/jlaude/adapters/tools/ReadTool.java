@@ -30,14 +30,27 @@ public class ReadTool implements Tool {
             JsonNode node = MAPPER.readTree(input);
             var filePath = Path.of(node.get("file_path").asText());
             if (!Files.exists(filePath)) return new ToolError("File not found: " + filePath);
-            var lines = Files.readAllLines(filePath);
+
             int offset = node.has("offset") ? node.get("offset").asInt() : 1;
-            int limit = node.has("limit") ? node.get("limit").asInt() : lines.size();
-            int startIndex = Math.max(0, offset - 1);
-            int endIndex = Math.min(lines.size(), startIndex + limit);
+            int limit = node.has("limit") ? node.get("limit")
+                                                .asInt() : Integer.MAX_VALUE;
+            int startLine = Math.max(1, offset);
+
             var output = new StringBuilder();
-            for (int i = startIndex; i < endIndex; i++) {
-                output.append(i + 1).append('\t').append(lines.get(i)).append('\n');
+            try (var reader = Files.newBufferedReader(filePath)) {
+                String line;
+                int lineNum = 0;
+                int collected = 0;
+                while ((line = reader.readLine()) != null) {
+                    lineNum++;
+                    if (lineNum < startLine) continue;
+                    if (collected >= limit) break;
+                    output.append(lineNum)
+                          .append('\t')
+                          .append(line)
+                          .append('\n');
+                    collected++;
+                }
             }
             return new ToolSuccess(output.toString().stripTrailing());
         } catch (IOException e) { return new ToolError("Failed to read file: " + e.getMessage()); }

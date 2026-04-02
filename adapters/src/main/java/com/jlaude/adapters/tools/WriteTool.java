@@ -28,6 +28,14 @@ public class WriteTool implements Tool {
         try {
             var node = MAPPER.readTree(input);
             var filePath = Path.of(node.get("file_path").asText());
+            var absolutePath = filePath.toAbsolutePath()
+                                       .normalize();
+            var workDir = context.workingDirectory()
+                                 .toAbsolutePath()
+                                 .normalize();
+            if (!absolutePath.startsWith(workDir)) {
+                return new ToolError("Cannot write outside working directory: " + filePath);
+            }
             var content = node.get("content").asText();
             Files.createDirectories(filePath.getParent());
             Files.writeString(filePath, content);

@@ -30,6 +30,14 @@ public class EditTool implements Tool {
         try {
             var node = MAPPER.readTree(input);
             var filePath = Path.of(node.get("file_path").asText());
+            var absolutePath = filePath.toAbsolutePath()
+                                       .normalize();
+            var workDir = context.workingDirectory()
+                                 .toAbsolutePath()
+                                 .normalize();
+            if (!absolutePath.startsWith(workDir)) {
+                return new ToolError("Cannot write outside working directory: " + filePath);
+            }
             var oldString = node.get("old_string").asText();
             var newString = node.get("new_string").asText();
             boolean replaceAll = node.has("replace_all") && node.get("replace_all").asBoolean();

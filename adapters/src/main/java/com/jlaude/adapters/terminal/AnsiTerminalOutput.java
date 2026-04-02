@@ -24,6 +24,7 @@ public class AnsiTerminalOutput implements TerminalOutput {
     private final PrintStream out;
     private final MarkdownRenderer markdownRenderer;
     private final Terminal terminal; // nullable — fallback to width 80
+    private final Object lock = new Object();
 
     // Spinner state
     private volatile Thread spinnerThread;
@@ -44,14 +45,18 @@ public class AnsiTerminalOutput implements TerminalOutput {
 
     @Override
     public void renderInputZone(String directory, String model) {
-        out.println();
-        out.println(separator());
-        out.println(DIM + directory + "  " + model + RESET);
+        synchronized (lock) {
+            out.println();
+            out.println(separator());
+            out.println(DIM + directory + "  " + model + RESET);
+        }
     }
 
     @Override
     public void renderSeparator() {
-        out.println(separator());
+        synchronized (lock) {
+            out.println(separator());
+        }
     }
 
     private String separator() {
@@ -69,39 +74,44 @@ public class AnsiTerminalOutput implements TerminalOutput {
 
     @Override
     public void renderText(String text) {
-        flushToolZone();
-        out.println(text);
+        synchronized (lock) {
+            flushToolZone();
+            out.println(text);
+        }
     }
 
     @Override
     public void renderMarkdown(String markdown) {
-        flushToolZone();
-        out.println(markdownRenderer.toAnsi(markdown));
+        synchronized (lock) {
+            flushToolZone();
+            out.println(markdownRenderer.toAnsi(markdown));
+        }
     }
 
     @Override
     public void renderToolUse(String toolName, String input) {
-        clearSpinner();
-        inToolZone = true;
-
-        for (var entry : toolEntries) {
-            if (!entry.done) entry.done = true;
+        synchronized (lock) {
+            clearSpinnerInternal();
+            inToolZone = true;
+            for (var entry : toolEntries) {
+                if (!entry.done) entry.done = true;
+            }
+            toolEntries.add(new ToolEntry(toolName, summarizeInput(toolName, input), false));
+            redrawToolZone();
         }
-
-        toolEntries.add(new ToolEntry(toolName, summarizeInput(toolName, input), false));
-        redrawToolZone();
-
         startToolZoneSpinner();
     }
 
     @Override
     public void renderToolResult(ToolResult result) {
-        if (!toolEntries.isEmpty()) {
-            toolEntries.getLast().done = true;
-            if (result instanceof ToolError(String error)) {
-                toolEntries.getLast().error = error;
+        synchronized (lock) {
+            if (!toolEntries.isEmpty()) {
+                toolEntries.getLast().done = true;
+                if (result instanceof ToolError(String error)) {
+                    toolEntries.getLast().error = error;
+                }
+                redrawToolZone();
             }
-            redrawToolZone();
         }
     }
 
@@ -111,6 +121,7 @@ public class AnsiTerminalOutput implements TerminalOutput {
         this.lastActivityMs = System.currentTimeMillis();
     }
 
+    @Override
     public void pulse() {
         this.lastActivityMs = System.currentTimeMillis();
     }
@@ -131,14 +142,18 @@ public class AnsiTerminalOutput implements TerminalOutput {
                     var alive = sinceLast < 3 ? GREEN + " ●" + RESET : (sinceLast < 10 ? YELLOW + " ○" + RESET : RED + " ○" + RESET);
                     var timeStr = elapsed >= 5 ? DIM + " " + elapsed + "s" + RESET : "";
                     var costStr = formatCost();
-                    out.print("\r\033[2K" + YELLOW + frames[i % frames.length] + " " + spinnerMessage + RESET + alive + timeStr + costStr);
-                    out.flush();
+                    synchronized (lock) {
+                        out.print("\r\033[2K" + YELLOW + frames[i % frames.length] + " " + spinnerMessage + RESET + alive + timeStr + costStr);
+                        out.flush();
+                    }
                     i++;
                     Thread.sleep(80);
                 }
             } catch (InterruptedException _) {}
-            out.print("\r\033[2K");
-            out.flush();
+            synchronized (lock) {
+                out.print("\r\033[2K");
+                out.flush();
+            }
         });
     }
 
@@ -147,6 +162,15 @@ public class AnsiTerminalOutput implements TerminalOutput {
         if (spinnerThread != null) {
             spinnerThread.interrupt();
             try { spinnerThread.join(200); } catch (InterruptedException _) { Thread.currentThread().interrupt(); }
+            spinnerThread = null;
+        }
+    }
+
+    private void clearSpinnerInternal() {
+        // Called from within synchronized(lock) — just interrupt, no join (avoids deadlock)
+        var thread = spinnerThread;
+        if (thread != null) {
+            thread.interrupt();
             spinnerThread = null;
         }
     }
@@ -165,14 +189,18 @@ public class AnsiTerminalOutput implements TerminalOutput {
             try {
                 while (!Thread.currentThread().isInterrupted()) {
                     var costStr = formatCost();
-                    out.print("\r\033[2K" + DIM + "  " + frames[i % frames.length] + " Working..." + costStr + RESET);
-                    out.flush();
+                    synchronized (lock) {
+                        out.print("\r\033[2K" + DIM + "  " + frames[i % frames.length] + " Working..." + costStr + RESET);
+                        out.flush();
+                    }
                     i++;
                     Thread.sleep(80);
                 }
             } catch (InterruptedException _) {}
-            out.print("\r\033[2K");
-            out.flush();
+            synchronized (lock) {
+                out.print("\r\033[2K");
+                out.flush();
+            }
         });
     }
 

@@ -10,7 +10,7 @@ import org.jline.terminal.TerminalBuilder;
 
 import java.io.IOException;
 
-public class JLineTerminalInput implements TerminalInput {
+public class JLineTerminalInput implements TerminalInput, AutoCloseable {
     private final LineReader reader;
 
     public JLineTerminalInput() throws IOException {
@@ -35,6 +35,15 @@ public class JLineTerminalInput implements TerminalInput {
 
     public Terminal getTerminal() {
         return reader.getTerminal();
+    }
+
+    @Override
+    public void close() {
+        try {
+            reader.getTerminal()
+                  .close();
+        } catch (Exception _) {
+        }
     }
 
     public static class JlaudeExitException extends RuntimeException {

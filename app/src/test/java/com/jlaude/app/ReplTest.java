@@ -112,6 +112,43 @@ class ReplTest {
         assertThat(separatorBeforeText[0]).isTrue();
     }
 
+    @Test
+    void toolUseLoopSendsToolResultMessage() {
+        var fakeInput = fakeInput("do something");
+        var sentMessages = new ArrayList<List<Message>>();
+        int[] callCount = {0};
+        var fakeLlm = new LlmClient() {
+            @Override
+            public void stream(QueryParams params, Consumer<StreamEvent> onEvent) {
+                sentMessages.add(new ArrayList<>(params.messages()));
+                callCount[0]++;
+                if (callCount[0] == 1) {
+                    onEvent.accept(new ToolUseStart("t1", "bash"));
+                    onEvent.accept(new ToolUseEnd("t1", "{\"command\":\"echo hi\"}"));
+                    onEvent.accept(new QueryComplete(new AssistantMessage(
+                            List.of(new ToolUseBlock("t1", "bash", "{\"command\":\"echo hi\"}")))));
+                } else {
+                    onEvent.accept(new TextDelta("Done."));
+                    onEvent.accept(new QueryComplete(new AssistantMessage(List.of(new TextBlock("Done.")))));
+                }
+            }
+        };
+        var registry = new InMemoryToolRegistry();
+        registry.register(new BashTool());
+        var repl = new Repl(fakeInput, loggingOutput(new ArrayList<>()), fakeLlm, registry,
+                (t, i) -> PermissionDecision.ALLOW_ONCE, "system", new TokenBudget(100_000, 10_000), "claude-sonnet-4-6");
+        repl.run();
+
+        var secondCallMsgs = sentMessages.get(1);
+        var lastMsg = secondCallMsgs.getLast();
+        assertThat(lastMsg).isInstanceOf(ToolResultMessage.class);
+        var toolResultMsg = (ToolResultMessage) lastMsg;
+        assertThat(toolResultMsg.toolResults()).hasSize(1);
+        assertThat(toolResultMsg.toolResults()
+                                .getFirst()
+                                .toolUseId()).isEqualTo("t1");
+    }
+
     private TerminalInput fakeInput(String... lines) {
         Queue<String> queue = new LinkedList<>(Arrays.asList(lines));
         return prompt -> {

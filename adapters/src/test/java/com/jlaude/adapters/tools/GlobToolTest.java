@@ -1,6 +1,7 @@
 package com.jlaude.adapters.tools;
 
 import com.jlaude.domain.model.ToolSuccess;
+import com.jlaude.ports.ToolContext;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
@@ -31,5 +32,38 @@ class GlobToolTest {
         var result = new GlobTool().execute("{\"pattern\":\"**/*.java\",\"path\":\"" + tempDir + "\"}", null);
         assertThat(result).isInstanceOf(ToolSuccess.class);
         assertThat(((ToolSuccess) result).output()).contains("Main.java");
+    }
+
+    @Test
+    void excludesGitDirectory(@TempDir Path tempDir) throws Exception {
+        var gitDir = tempDir.resolve(".git/objects");
+        Files.createDirectories(gitDir);
+        Files.writeString(gitDir.resolve("pack.idx"), "binary");
+        Files.writeString(tempDir.resolve("real.txt"), "content");
+
+        var tool = new GlobTool();
+        var result = tool.execute("{\"pattern\":\"**/*\",\"path\":\"" + tempDir + "\"}", ctx());
+        assertThat(result).isInstanceOf(ToolSuccess.class);
+        assertThat(((ToolSuccess) result).output()).contains("real.txt");
+        assertThat(((ToolSuccess) result).output()).doesNotContain("pack.idx");
+    }
+
+    @Test
+    void truncatesAtMaxResults(@TempDir Path tempDir) throws Exception {
+        for (int i = 0; i < 250; i++) {
+            Files.writeString(tempDir.resolve("file" + String.format("%03d", i) + ".txt"), "x");
+        }
+        var tool = new GlobTool();
+        var result = tool.execute("{\"pattern\":\"**/*.txt\",\"path\":\"" + tempDir + "\"}", ctx());
+        assertThat(result).isInstanceOf(ToolSuccess.class);
+        var output = ((ToolSuccess) result).output();
+        assertThat(output).contains("... (50 more results, refine your search)");
+        assertThat(output.lines()
+                         .filter(l -> l.endsWith(".txt"))
+                         .count()).isEqualTo(200);
+    }
+
+    private ToolContext ctx() {
+        return new ToolContext(Path.of(System.getProperty("user.dir")), null, null);
     }
 }
