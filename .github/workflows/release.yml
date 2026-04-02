@@ -16,8 +16,6 @@ jobs:
             binary-name: jlaude-linux-amd64
           - os: macos-latest
             binary-name: jlaude-macos-arm64
-          - os: macos-13
-            binary-name: jlaude-macos-amd64
           - os: windows-latest
             binary-name: jlaude-windows-amd64.exe
     runs-on: ${{ matrix.os }}

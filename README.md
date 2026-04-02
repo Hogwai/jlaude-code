@@ -29,7 +29,6 @@ Pre-built native binaries are available on the [Releases](https://github.com/Hog
 |----------|--------|
 | Linux (x86_64) | `jlaude-linux-amd64` |
 | macOS (Apple Silicon) | `jlaude-macos-arm64` |
-| macOS (Intel) | `jlaude-macos-amd64` |
 | Windows (x86_64) | `jlaude-windows-amd64.exe` |
 
 ```bash
