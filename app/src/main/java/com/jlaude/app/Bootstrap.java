@@ -213,9 +213,9 @@ public class Bootstrap {
 
         // Verify claude is authenticated
         if (!isClaudeAuthenticated()) {
-            System.out.println("Running `claude login`...");
+            System.out.println("Running `claude auth login`...");
             try {
-                var process = new ProcessBuilder(CLAUDE, "login")
+                var process = new ProcessBuilder(CLAUDE, "auth", "login")
                         .inheritIO()
                         .start();
                 int exitCode = process.waitFor();
@@ -273,13 +273,22 @@ public class Bootstrap {
         return client;
     }
 
+    private static final boolean IS_WINDOWS = System.getProperty("os.name", "")
+                                                    .toLowerCase()
+                                                    .startsWith("win");
+
     private String resolveClaudePath() {
         try {
-            var process = new ProcessBuilder("which", CLAUDE)
+            var lookupCommand = IS_WINDOWS ? "where" : "which";
+            var process = new ProcessBuilder(lookupCommand, CLAUDE)
                     .redirectErrorStream(true)
                     .start();
             if (process.waitFor() == 0) {
-                return new String(process.getInputStream().readAllBytes()).trim();
+                return new String(process.getInputStream()
+                                         .readAllBytes()).trim()
+                                                         .lines()
+                                                         .findFirst()
+                                                         .orElse(CLAUDE);
             }
         } catch (InterruptedException _) {
             Thread.currentThread()
@@ -292,7 +301,8 @@ public class Bootstrap {
 
     private boolean isClaudeInstalled() {
         try {
-            var process = new ProcessBuilder("which", CLAUDE)
+            var lookupCommand = IS_WINDOWS ? "where" : "which";
+            var process = new ProcessBuilder(lookupCommand, CLAUDE)
                     .redirectErrorStream(true)
                     .start();
             return process.waitFor() == 0;
@@ -307,7 +317,7 @@ public class Bootstrap {
 
     private boolean isClaudeAuthenticated() {
         try {
-            var process = new ProcessBuilder(CLAUDE, "auth", "status", "--output-format", "json")
+            var process = new ProcessBuilder(CLAUDE, "auth", "status", "--json")
                     .redirectErrorStream(true)
                     .start();
             if (process.waitFor() == 0) {
