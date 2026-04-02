@@ -19,12 +19,9 @@ import java.util.List;
 
 public class Bootstrap {
 
+    public static final String CLAUDE = "claude";
     private final String modelOverride; // null = no override
     private final Path configPath;
-
-    public Bootstrap() {
-        this(null);
-    }
 
     public Bootstrap(String modelOverride) {
         this(modelOverride,
@@ -60,12 +57,12 @@ public class Bootstrap {
     }
 
     // package-private: used by tests
-    String resolveModel() throws IOException {
+    String resolveModel() {
         var config = new FileConfigProvider(configPath).load();
         return hasModelOverride() ? modelOverride : config.model();
     }
 
-    public void setModel(String model) throws IOException {
+    public void setModel(String model) {
         var configProvider = new FileConfigProvider(configPath);
         var config = configProvider.load();
         var updated = new JlaudeConfig(
@@ -77,54 +74,66 @@ public class Bootstrap {
 
     public void runOnce(String prompt) throws IOException {
         var ctx = loadContext();
-        var terminalOutput = new AnsiTerminalOutput(System.out, null);
-        LlmClient llmClient = resolveLlmClient(ctx.config(), ctx.configProvider(), ctx.terminalInput());
+        try (var _ = ctx.terminalInput()) {
+            var terminalOutput = new AnsiTerminalOutput(System.out, null);
+            LlmClient llmClient = resolveLlmClient(ctx.config(), ctx.configProvider(), ctx.terminalInput());
 
-        var params = new QueryParams(
-                List.of(new UserMessage(prompt)),
-                List.of(),
-                ctx.config().systemPrompt().orElse("You are Jlaude, a concise AI assistant."),
-                new TokenBudget(200_000, 16_000));
+            var params = new QueryParams(
+                    List.of(new UserMessage(prompt)),
+                    List.of(),
+                    ctx.config()
+                       .systemPrompt()
+                       .orElse("You are Jlaude, a concise AI assistant."),
+                    new TokenBudget(200_000, 16_000));
 
-        terminalOutput.renderSpinner("Thinking...");
-        llmClient.stream(params, event -> {
-            switch (event) {
-                case TextDelta td -> {
-                    terminalOutput.clearSpinner();
-                    System.out.print(td.text());
+            terminalOutput.renderSpinner("Thinking...");
+            llmClient.stream(params, event -> {
+                switch ( event ) {
+                    case TextDelta(var text) -> {
+                        terminalOutput.clearSpinner();
+                        System.out.print(text);
+                    }
+                    case ToolUseStart(_, var toolName) -> {
+                        terminalOutput.clearSpinner();
+                        terminalOutput.renderToolUse(toolName, "");
+                    }
+                    case QueryComplete _ -> System.out.println();
+                    case QueryError(var error) -> {
+                        terminalOutput.clearSpinner();
+                        System.err.println("Error: " + error);
+                    }
+                    default -> {
+                    }
                 }
-                case ToolUseStart ts -> {
-                    terminalOutput.clearSpinner();
-                    terminalOutput.renderToolUse(ts.toolName(), "");
+            });
+            if (llmClient instanceof AutoCloseable ac) {
+                try {
+                    ac.close();
+                } catch (Exception _) {
                 }
-                case QueryComplete _ -> System.out.println();
-                case QueryError qe -> {
-                    terminalOutput.clearSpinner();
-                    System.err.println("Error: " + qe.error());
-                }
-                default -> {}
             }
-        });
-        if (llmClient instanceof AutoCloseable ac) {
-            try { ac.close(); } catch (Exception _) {}
         }
     }
 
     public void login() throws IOException {
         var ctx = loadContext();
-        promptAuthChoice(ctx.config(), ctx.configProvider(), ctx.terminalInput());
-        System.out.println("Authentication configured.");
+        try (var _ = ctx.terminalInput()) {
+            promptAuthChoice(ctx.config(), ctx.configProvider(), ctx.terminalInput());
+            System.out.println("Authentication configured.");
+        }
     }
 
+    @SuppressWarnings("resource") // terminalInput ownership transfers to the returned Repl
     public Repl initialize() throws IOException {
         var ctx = loadContext();
-        var terminalOutput = new AnsiTerminalOutput(System.out, ctx.terminalInput().getTerminal());
+        var terminalInput = ctx.terminalInput();
+        var terminalOutput = new AnsiTerminalOutput(System.out, terminalInput.getTerminal());
 
-        LlmClient llmClient = resolveLlmClient(ctx.config(), ctx.configProvider(), ctx.terminalInput());
+        LlmClient llmClient = resolveLlmClient(ctx.config(), ctx.configProvider(), terminalInput);
         if (llmClient instanceof ClaudeCliLlmClient cli) {
             cli.setActivityCallback(terminalOutput::pulse);
         }
-        var permissionHandler = new TerminalPermissionHandler(ctx.terminalInput()::readLine);
+        var permissionHandler = new TerminalPermissionHandler(terminalInput::readLine);
 
         var registry = new InMemoryToolRegistry();
         registry.register(new BashTool());
@@ -139,7 +148,7 @@ public class Bootstrap {
                         "You have access to tools for reading, writing, and editing files, " +
                         "running bash commands, and searching codebases.");
 
-        return new Repl(ctx.terminalInput(), terminalOutput, llmClient, registry,
+        return new Repl(terminalInput, terminalOutput, llmClient, registry,
                 permissionHandler, systemPrompt, new TokenBudget(200_000, 16_000),
                 ctx.config().model());
     }
@@ -166,7 +175,7 @@ public class Bootstrap {
 
         // Check if API key is available (config or env)
         var apiKey = config.apiKey();
-        if (apiKey == null || apiKey.isBlank()) apiKey = System.getenv("ANTHROPIC_API_KEY");
+        if (apiKey == null || apiKey.isBlank()) apiKey = System.getenv(JlaudeConfig.ANTHROPIC_API_KEY_ENV);
         if (apiKey != null && !apiKey.isBlank()) {
             return new AnthropicLlmClient(new ApiKeyAuthProvider(apiKey), config.model());
         }
@@ -206,7 +215,7 @@ public class Bootstrap {
         if (!isClaudeAuthenticated()) {
             System.out.println("Running `claude login`...");
             try {
-                var process = new ProcessBuilder("claude", "login")
+                var process = new ProcessBuilder(CLAUDE, "login")
                         .inheritIO()
                         .start();
                 int exitCode = process.waitFor();
@@ -214,6 +223,11 @@ public class Bootstrap {
                     System.err.println("claude login failed (code " + exitCode + ").");
                     System.exit(1);
                 }
+            } catch (InterruptedException _) {
+                Thread.currentThread()
+                      .interrupt();
+                System.err.println("claude login interrupted.");
+                System.exit(1);
             } catch (Exception e) {
                 System.err.println("Error running claude login: " + e.getMessage());
                 System.exit(1);
@@ -261,37 +275,51 @@ public class Bootstrap {
 
     private String resolveClaudePath() {
         try {
-            var process = new ProcessBuilder("which", "claude")
+            var process = new ProcessBuilder("which", CLAUDE)
                     .redirectErrorStream(true)
                     .start();
             if (process.waitFor() == 0) {
                 return new String(process.getInputStream().readAllBytes()).trim();
             }
-        } catch (Exception ignored) {}
-        return "claude"; // fallback to PATH lookup
+        } catch (InterruptedException _) {
+            Thread.currentThread()
+                  .interrupt();
+        } catch (Exception _) {
+            // Fallback to PATH lookup below
+        }
+        return CLAUDE;
     }
 
     private boolean isClaudeInstalled() {
         try {
-            var process = new ProcessBuilder("which", "claude")
+            var process = new ProcessBuilder("which", CLAUDE)
                     .redirectErrorStream(true)
                     .start();
             return process.waitFor() == 0;
-        } catch (Exception e) {
+        } catch (InterruptedException _) {
+            Thread.currentThread()
+                  .interrupt();
+            return false;
+        } catch (Exception _) {
             return false;
         }
     }
 
     private boolean isClaudeAuthenticated() {
         try {
-            var process = new ProcessBuilder("claude", "auth", "status", "--output-format", "json")
+            var process = new ProcessBuilder(CLAUDE, "auth", "status", "--output-format", "json")
                     .redirectErrorStream(true)
                     .start();
             if (process.waitFor() == 0) {
                 var output = new String(process.getInputStream().readAllBytes());
                 return output.contains("\"loggedIn\":true") || output.contains("\"loggedIn\": true");
             }
-        } catch (Exception ignored) {}
+        } catch (InterruptedException _) {
+            Thread.currentThread()
+                  .interrupt();
+        } catch (Exception _) {
+            // Auth check failed, treat as unauthenticated
+        }
         return false;
     }
 }

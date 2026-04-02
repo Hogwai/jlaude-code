@@ -99,33 +99,33 @@ public class Repl implements AutoCloseable {
                 events.add(event);
                 output.pulse();
                 switch (event) {
-                    case TextDelta td -> {
+                    case TextDelta(var text) -> {
                         output.clearSpinner();
-                        textBuffer.append(td.text());
+                        textBuffer.append(text);
                     }
-                    case ToolUseStart ts -> {
+                    case ToolUseStart(var toolId, var toolName) -> {
                         output.clearSpinner();
-                        toolNames.put(ts.toolId(), ts.toolName());
+                        toolNames.put(toolId, toolName);
                         if (!textBuffer.isEmpty()) {
                             output.renderMarkdown(textBuffer.toString());
                             textBuffer.setLength(0);
                         }
                     }
-                    case ToolUseEnd te -> {
-                        var toolName = toolNames.getOrDefault(te.toolId(), te.toolId());
-                        output.renderToolUse(toolName, te.input());
+                    case ToolUseEnd(var toolId, var toolInput) -> {
+                        var toolName = toolNames.getOrDefault(toolId, toolId);
+                        output.renderToolUse(toolName, toolInput);
                     }
-                    case CostUpdate cu -> output.renderCost(cu.cost());
-                    case QueryComplete qc -> {
+                    case CostUpdate(var cost) -> output.renderCost(cost);
+                    case QueryComplete _ -> {
                         output.clearSpinner();
                         if (!textBuffer.isEmpty()) {
                             output.renderMarkdown(textBuffer.toString());
                             textBuffer.setLength(0);
                         }
                     }
-                    case QueryError qe -> {
+                    case QueryError(var error) -> {
                         output.clearSpinner();
-                        output.renderText("Error: " + qe.error());
+                        output.renderText("Error: " + error);
                     }
                     default -> {}
                 }
@@ -172,9 +172,10 @@ public class Repl implements AutoCloseable {
                 output.clearSpinner();
                 output.renderToolResult(result);
                 switch ( result ) {
-                    case ToolSuccess s ->
-                            toolResultBlocks.add(new ToolResultBlock(toolUse.toolId(), s.output(), false));
-                    case ToolError e -> toolResultBlocks.add(new ToolResultBlock(toolUse.toolId(), e.error(), true));
+                    case ToolSuccess(var output2) ->
+                            toolResultBlocks.add(new ToolResultBlock(toolUse.toolId(), output2, false));
+                    case ToolError(var error) ->
+                            toolResultBlocks.add(new ToolResultBlock(toolUse.toolId(), error, true));
                 }
             }
             history.add(new ToolResultMessage(toolResultBlocks));

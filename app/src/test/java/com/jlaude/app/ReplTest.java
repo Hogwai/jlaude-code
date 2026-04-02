@@ -24,7 +24,7 @@ class ReplTest {
             events.accept(new QueryComplete(new AssistantMessage(List.of(new TextBlock("Hi there!")))));
         });
         var repl = new Repl(fakeInput, loggingOutput(outputLog), fakeLlm,
-                new InMemoryToolRegistry(), (t, i) -> PermissionDecision.ALLOW_ONCE,
+                new InMemoryToolRegistry(), (_, _) -> PermissionDecision.ALLOW_ONCE,
                 "system", new TokenBudget(100_000, 10_000), "claude-sonnet-4-6");
         repl.run();
         assertThat(outputLog).contains("Hi there!");
@@ -51,7 +51,7 @@ class ReplTest {
         var registry = new InMemoryToolRegistry();
         registry.register(new BashTool());
         var repl = new Repl(fakeInput, loggingOutput(outputLog), fakeLlm, registry,
-                (t, i) -> PermissionDecision.ALLOW_ONCE, "system", new TokenBudget(100_000, 10_000), "claude-sonnet-4-6");
+                (_, _) -> PermissionDecision.ALLOW_ONCE, "system", new TokenBudget(100_000, 10_000), "claude-sonnet-4-6");
         repl.run();
         assertThat(callCount[0]).isEqualTo(2);
         assertThat(outputLog).contains("Here are the files.");
@@ -77,7 +77,7 @@ class ReplTest {
             @Override public void renderSeparator() { log.add("separator"); }
         };
         var repl = new Repl(fakeInput, trackingOutput, fakeLlm,
-                new InMemoryToolRegistry(), (t, i) -> PermissionDecision.ALLOW_ONCE,
+                new InMemoryToolRegistry(), (_, _) -> PermissionDecision.ALLOW_ONCE,
                 "system", new TokenBudget(100_000, 10_000), "claude-sonnet-4-6");
         repl.run();
         assertThat(log).containsSubsequence("inputZone:claude-sonnet-4-6", "separator");
@@ -106,7 +106,7 @@ class ReplTest {
             }
         };
         var repl = new Repl(fakeInput, trackingOutput, fakeLlm,
-                new InMemoryToolRegistry(), (t, i) -> PermissionDecision.ALLOW_ONCE,
+                new InMemoryToolRegistry(), (_, _) -> PermissionDecision.ALLOW_ONCE,
                 "system", new TokenBudget(100_000, 10_000), "claude-sonnet-4-6");
         repl.run();
         assertThat(separatorBeforeText[0]).isTrue();
@@ -136,7 +136,7 @@ class ReplTest {
         var registry = new InMemoryToolRegistry();
         registry.register(new BashTool());
         var repl = new Repl(fakeInput, loggingOutput(new ArrayList<>()), fakeLlm, registry,
-                (t, i) -> PermissionDecision.ALLOW_ONCE, "system", new TokenBudget(100_000, 10_000), "claude-sonnet-4-6");
+                (_, _) -> PermissionDecision.ALLOW_ONCE, "system", new TokenBudget(100_000, 10_000), "claude-sonnet-4-6");
         repl.run();
 
         var secondCallMsgs = sentMessages.get(1);
@@ -151,7 +151,7 @@ class ReplTest {
 
     private TerminalInput fakeInput(String... lines) {
         Queue<String> queue = new LinkedList<>(Arrays.asList(lines));
-        return prompt -> {
+        return _ -> {
             if (queue.isEmpty()) throw new JLineTerminalInput.JlaudeExitException();
             return queue.poll();
         };
@@ -164,8 +164,8 @@ class ReplTest {
             @Override public void renderToolUse(String name, String input) { log.add("tool:" + name); }
             @Override public void renderToolResult(ToolResult r) {
                 switch (r) {
-                    case ToolSuccess s -> log.add("result:" + s.output());
-                    case ToolError e -> log.add("error:" + e.error());
+                    case ToolSuccess(var output) -> log.add("result:" + output);
+                    case ToolError(var error) -> log.add("error:" + error);
                 }
             }
             @Override public void renderCost(Cost c) {}
@@ -178,6 +178,6 @@ class ReplTest {
     }
 
     private LlmClient fakeLlm(Consumer<Consumer<StreamEvent>> behavior) {
-        return (params, onEvent) -> behavior.accept(onEvent);
+        return (_, onEvent) -> behavior.accept(onEvent);
     }
 }

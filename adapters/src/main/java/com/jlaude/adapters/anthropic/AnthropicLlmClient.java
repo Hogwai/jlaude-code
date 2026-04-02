@@ -20,6 +20,7 @@ import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.CancellationException;
 import java.util.function.Consumer;
 
 public final class AnthropicLlmClient implements LlmClient {
@@ -34,12 +35,6 @@ public final class AnthropicLlmClient implements LlmClient {
         this.authProvider = authProvider;
         this.model = model;
         this.client = buildClient(authProvider);
-    }
-
-    public AnthropicLlmClient(AnthropicClient client, String model) {
-        this.authProvider = null;
-        this.model = model;
-        this.client = client;
     }
 
     private static AnthropicClient buildClient(AuthProvider authProvider) {
@@ -62,7 +57,7 @@ public final class AnthropicLlmClient implements LlmClient {
             }
             executeStream(params, onEvent);
         } catch (java.util.concurrent.CancellationException _) {
-            // User cancelled, just stop
+            // User canceled, just stop
         } catch (Exception e) {
             if (authProvider != null && e.getMessage() != null && e.getMessage()
                                                                    .contains("401")) {
@@ -91,11 +86,11 @@ public final class AnthropicLlmClient implements LlmClient {
         try (StreamResponse<RawMessageStreamEvent> stream = client.messages()
                                                                   .createStreaming(sdkParams)) {
             stream.stream()
-                  .peek(accumulator::accumulate)
+                  .map(accumulator::accumulate)
                   .forEach(event -> {
                       if (params.cancelled()
                                 .get()) {
-                          throw new java.util.concurrent.CancellationException("Stream cancelled");
+                          throw new CancellationException("Stream cancelled");
                       }
                       handleStreamEvent(event, onEvent, toolInputBuffers, toolIds, toolNames);
                   });
@@ -232,32 +227,32 @@ public final class AnthropicLlmClient implements LlmClient {
         var result = new ArrayList<MessageParam>();
         for (var message : messages) {
             switch (message) {
-                case UserMessage user -> result.add(
+                case UserMessage(var content) -> result.add(
                         MessageParam.builder()
                                 .role(MessageParam.Role.USER)
-                                .content(user.content())
+                                    .content(content)
                                 .build()
                 );
-                case AssistantMessage assistant -> {
+                case AssistantMessage(var blocks) -> {
                     var blockParams = new ArrayList<ContentBlockParam>();
-                    for (var block : assistant.blocks()) {
+                    for (var block : blocks) {
                         switch (block) {
-                            case com.jlaude.domain.model.TextBlock text -> blockParams.add(
+                            case com.jlaude.domain.model.TextBlock(var text) -> blockParams.add(
                                     ContentBlockParam.ofText(TextBlockParam.builder()
-                                            .text(text.text())
+                                                                           .text(text)
                                             .build())
                             );
-                            case com.jlaude.domain.model.ToolUseBlock toolUse -> {
+                            case com.jlaude.domain.model.ToolUseBlock(var toolId, var toolName, var input) -> {
                                 var inputBuilder = ToolUseBlockParam.Input.builder();
-                                var parsedInput = parseJsonMap(toolUse.input());
+                                var parsedInput = parseJsonMap(input);
                                 for (var entry : parsedInput.entrySet()) {
                                     inputBuilder.putAdditionalProperty(
                                             entry.getKey(), JsonValue.from(entry.getValue()));
                                 }
                                 blockParams.add(
                                     ContentBlockParam.ofToolUse(ToolUseBlockParam.builder()
-                                            .id(toolUse.toolId())
-                                            .name(toolUse.toolName())
+                                                                                 .id(toolId)
+                                                                                 .name(toolName)
                                             .input(inputBuilder.build())
                                             .build())
                                 );
@@ -276,9 +271,9 @@ public final class AnthropicLlmClient implements LlmClient {
                                            .build()
                     );
                 }
-                case ToolResultMessage toolResultMsg -> {
+                case ToolResultMessage(var toolResults) -> {
                     var blockParams = new ArrayList<ContentBlockParam>();
-                    for (var tr : toolResultMsg.toolResults()) {
+                    for (var tr : toolResults) {
                         blockParams.add(
                                 ContentBlockParam.ofToolResult(ToolResultBlockParam.builder()
                                                                                    .toolUseId(tr.toolUseId())

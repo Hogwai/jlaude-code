@@ -19,6 +19,9 @@ import java.util.regex.Pattern;
 public class GrepTool implements Tool {
     private static final ObjectMapper MAPPER = new ObjectMapper();
     private static final int MAX_RESULTS = 200;
+    private static final String PARAM_PATTERN = "pattern";
+    private static final String PARAM_PATH = "path";
+    private static final String PARAM_GLOB = "glob";
     private static final Set<String> EXCLUDED_DIRS = Set.of(
             ".git", "node_modules", "build", "target", ".gradle", ".idea", "out", "dist");
 
@@ -34,9 +37,13 @@ public class GrepTool implements Tool {
     public ToolResult execute(String input, ToolContext context) {
         try {
             var node = MAPPER.readTree(input);
-            var regex = Pattern.compile(node.get("pattern").asText());
-            var basePath = node.has("path") ? Path.of(node.get("path").asText()) : Path.of(System.getProperty("user.dir"));
-            PathMatcher globMatcher = node.has("glob") ? FileSystems.getDefault().getPathMatcher("glob:" + node.get("glob").asText()) : null;
+            var regex = Pattern.compile(node.get(PARAM_PATTERN)
+                                            .asText());
+            var basePath = node.has(PARAM_PATH) ? Path.of(node.get(PARAM_PATH)
+                                                              .asText()) : Path.of(System.getProperty("user.dir"));
+            PathMatcher globMatcher = node.has(PARAM_GLOB) ? FileSystems.getDefault()
+                                                                        .getPathMatcher("glob:" + node.get(PARAM_GLOB)
+                                                                                                      .asText()) : null;
             List<String> results = new ArrayList<>();
             Files.walkFileTree(basePath, new SimpleFileVisitor<>() {
                 @Override

@@ -13,6 +13,8 @@ import java.util.concurrent.TimeUnit;
 
 public class BashTool implements Tool {
     private static final ObjectMapper MAPPER = new ObjectMapper();
+    private static final String PARAM_COMMAND = "command";
+    private static final String PARAM_TIMEOUT = "timeout";
     private static final long DEFAULT_TIMEOUT_MS = 120_000;
     private static final int MAX_OUTPUT_BYTES = 1_048_576; // 1MB
 
@@ -28,8 +30,10 @@ public class BashTool implements Tool {
     public ToolResult execute(String input, ToolContext context) {
         try {
             var node = MAPPER.readTree(input);
-            var command = node.get("command").asText();
-            long timeoutMs = node.has("timeout") ? node.get("timeout").asLong() : DEFAULT_TIMEOUT_MS;
+            var command = node.get(PARAM_COMMAND)
+                              .asText();
+            long timeoutMs = node.has(PARAM_TIMEOUT) ? node.get(PARAM_TIMEOUT)
+                                                           .asLong() : DEFAULT_TIMEOUT_MS;
 
             var process = new ProcessBuilder("bash", "-c", command)
                     .redirectErrorStream(true)

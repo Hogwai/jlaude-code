@@ -16,6 +16,10 @@ import java.util.regex.Pattern;
 
 public class EditTool implements Tool {
     private static final ObjectMapper MAPPER = new ObjectMapper();
+    private static final String PARAM_FILE_PATH = "file_path";
+    private static final String PARAM_OLD_STRING = "old_string";
+    private static final String PARAM_NEW_STRING = "new_string";
+    private static final String PARAM_REPLACE_ALL = "replace_all";
 
     @Override public String name() { return "edit"; }
     @Override public String displayName() { return "Edit"; }
@@ -29,7 +33,8 @@ public class EditTool implements Tool {
     public ToolResult execute(String input, ToolContext context) {
         try {
             var node = MAPPER.readTree(input);
-            var filePath = Path.of(node.get("file_path").asText());
+            var filePath = Path.of(node.get(PARAM_FILE_PATH)
+                                       .asText());
             var absolutePath = filePath.toAbsolutePath()
                                        .normalize();
             var workDir = context.workingDirectory()
@@ -38,9 +43,12 @@ public class EditTool implements Tool {
             if (!absolutePath.startsWith(workDir)) {
                 return new ToolError("Cannot write outside working directory: " + filePath);
             }
-            var oldString = node.get("old_string").asText();
-            var newString = node.get("new_string").asText();
-            boolean replaceAll = node.has("replace_all") && node.get("replace_all").asBoolean();
+            var oldString = node.get(PARAM_OLD_STRING)
+                                .asText();
+            var newString = node.get(PARAM_NEW_STRING)
+                                .asText();
+            boolean replaceAll = node.has(PARAM_REPLACE_ALL) && node.get(PARAM_REPLACE_ALL)
+                                                                    .asBoolean();
 
             if (!Files.exists(filePath)) return new ToolError("File not found: " + filePath);
             var content = Files.readString(filePath);

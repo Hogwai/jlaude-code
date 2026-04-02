@@ -18,6 +18,8 @@ import java.util.Set;
 public class GlobTool implements Tool {
     private static final ObjectMapper MAPPER = new ObjectMapper();
     private static final int MAX_RESULTS = 200;
+    private static final String PARAM_PATTERN = "pattern";
+    private static final String PARAM_PATH = "path";
     private static final Set<String> EXCLUDED_DIRS = Set.of(
             ".git", "node_modules", "build", "target", ".gradle", ".idea", "out", "dist");
     @Override public String name() { return "glob"; }
@@ -32,8 +34,10 @@ public class GlobTool implements Tool {
     public ToolResult execute(String input, ToolContext context) {
         try {
             var node = MAPPER.readTree(input);
-            var pattern = node.get("pattern").asText();
-            var basePath = node.has("path") ? Path.of(node.get("path").asText()) : Path.of(System.getProperty("user.dir"));
+            var pattern = node.get(PARAM_PATTERN)
+                              .asText();
+            var basePath = node.has(PARAM_PATH) ? Path.of(node.get(PARAM_PATH)
+                                                              .asText()) : Path.of(System.getProperty("user.dir"));
             var matcher = FileSystems.getDefault().getPathMatcher("glob:" + pattern);
             List<String> matches = new ArrayList<>();
             Files.walkFileTree(basePath, new SimpleFileVisitor<>() {

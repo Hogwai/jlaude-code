@@ -10,6 +10,10 @@ import java.util.Optional;
 public final class CredentialsReader {
 
     private static final ObjectMapper MAPPER = new ObjectMapper();
+    private static final String KEY_OAUTH = "claudeAiOauth";
+    private static final String KEY_ACCESS_TOKEN = "accessToken";
+    private static final String KEY_REFRESH_TOKEN = "refreshToken";
+    private static final String KEY_EXPIRES_AT = "expiresAt";
 
     private CredentialsReader() {}
 
@@ -19,13 +23,16 @@ public final class CredentialsReader {
         }
         try {
             JsonNode root = MAPPER.readTree(credentialsFile.toFile());
-            JsonNode oauth = root.get("claudeAiOauth");
+            JsonNode oauth = root.get(KEY_OAUTH);
             if (oauth == null || oauth.isMissingNode()) {
                 return Optional.empty();
             }
-            String accessToken = oauth.has("accessToken") ? oauth.get("accessToken").asText() : null;
-            String refreshToken = oauth.has("refreshToken") ? oauth.get("refreshToken").asText() : null;
-            long expiresAt = oauth.has("expiresAt") ? oauth.get("expiresAt").asLong() : 0;
+            String accessToken = oauth.has(KEY_ACCESS_TOKEN) ? oauth.get(KEY_ACCESS_TOKEN)
+                                                                    .asText() : null;
+            String refreshToken = oauth.has(KEY_REFRESH_TOKEN) ? oauth.get(KEY_REFRESH_TOKEN)
+                                                                      .asText() : null;
+            long expiresAt = oauth.has(KEY_EXPIRES_AT) ? oauth.get(KEY_EXPIRES_AT)
+                                                              .asLong() : 0;
             if (accessToken == null || refreshToken == null) {
                 return Optional.empty();
             }

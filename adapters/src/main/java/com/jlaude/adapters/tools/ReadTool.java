@@ -15,6 +15,9 @@ import java.nio.file.Path;
 
 public class ReadTool implements Tool {
     private static final ObjectMapper MAPPER = new ObjectMapper();
+    private static final String PARAM_FILE_PATH = "file_path";
+    private static final String PARAM_OFFSET = "offset";
+    private static final String PARAM_LIMIT = "limit";
 
     @Override public String name() { return "read"; }
     @Override public String displayName() { return "Read"; }
@@ -28,12 +31,14 @@ public class ReadTool implements Tool {
     public ToolResult execute(String input, ToolContext context) {
         try {
             JsonNode node = MAPPER.readTree(input);
-            var filePath = Path.of(node.get("file_path").asText());
+            var filePath = Path.of(node.get(PARAM_FILE_PATH)
+                                       .asText());
             if (!Files.exists(filePath)) return new ToolError("File not found: " + filePath);
 
-            int offset = node.has("offset") ? node.get("offset").asInt() : 1;
-            int limit = node.has("limit") ? node.get("limit")
-                                                .asInt() : Integer.MAX_VALUE;
+            int offset = node.has(PARAM_OFFSET) ? node.get(PARAM_OFFSET)
+                                                      .asInt() : 1;
+            int limit = node.has(PARAM_LIMIT) ? node.get(PARAM_LIMIT)
+                                                    .asInt() : Integer.MAX_VALUE;
             int startLine = Math.max(1, offset);
 
             var output = new StringBuilder();
