@@ -9,6 +9,7 @@ import com.jlaude.adapters.terminal.AnsiTerminalOutput;
 import com.jlaude.adapters.terminal.JLineTerminalInput;
 import com.jlaude.adapters.tools.*;
 import com.jlaude.domain.model.*;
+import com.jlaude.ports.AuthMode;
 import com.jlaude.ports.JlaudeConfig;
 import com.jlaude.ports.LlmClient;
 
@@ -18,19 +19,71 @@ import java.util.List;
 
 public class Bootstrap {
 
-    public void runOnce(String prompt) throws IOException {
-        var configPath = Path.of(System.getProperty("user.home"), ".jlaude", "config.json");
+    private final String modelOverride; // null = no override
+    private final Path configPath;
+
+    public Bootstrap() {
+        this(null);
+    }
+
+    public Bootstrap(String modelOverride) {
+        this(modelOverride,
+             Path.of(System.getProperty("user.home"), ".jlaude", "config.json"));
+    }
+
+    // package-private: used by tests
+    Bootstrap(String modelOverride, Path configPath) {
+        this.modelOverride = modelOverride;
+        this.configPath = configPath;
+    }
+
+    private boolean hasModelOverride() {
+        return modelOverride != null && !modelOverride.isBlank();
+    }
+
+    private record BootstrapContext(
+            FileConfigProvider configProvider,
+            JlaudeConfig config,
+            JLineTerminalInput terminalInput
+    ) {}
+
+    private BootstrapContext loadContext() throws IOException {
         var configProvider = new FileConfigProvider(configPath);
         var config = configProvider.load();
-
+        if (hasModelOverride()) {
+            config = new JlaudeConfig(
+                    config.apiKey(), modelOverride, config.toolPermissions(),
+                    config.systemPrompt(), config.authMode(), config.permissionMode());
+        }
         var terminalInput = new JLineTerminalInput();
+        return new BootstrapContext(configProvider, config, terminalInput);
+    }
+
+    // package-private: used by tests
+    String resolveModel() throws IOException {
+        var config = new FileConfigProvider(configPath).load();
+        return hasModelOverride() ? modelOverride : config.model();
+    }
+
+    public void setModel(String model) throws IOException {
+        var configProvider = new FileConfigProvider(configPath);
+        var config = configProvider.load();
+        var updated = new JlaudeConfig(
+                config.apiKey(), model, config.toolPermissions(),
+                config.systemPrompt(), config.authMode(), config.permissionMode());
+        configProvider.save(updated);
+        System.out.println("Default model set to: " + model);
+    }
+
+    public void runOnce(String prompt) throws IOException {
+        var ctx = loadContext();
         var terminalOutput = new AnsiTerminalOutput(System.out, null);
-        LlmClient llmClient = resolveLlmClient(config, configProvider, terminalInput);
+        LlmClient llmClient = resolveLlmClient(ctx.config(), ctx.configProvider(), ctx.terminalInput());
 
         var params = new QueryParams(
                 List.of(new UserMessage(prompt)),
                 List.of(),
-                config.systemPrompt().orElse("You are Jlaude, a concise AI assistant."),
+                ctx.config().systemPrompt().orElse("You are Jlaude, a concise AI assistant."),
                 new TokenBudget(200_000, 16_000));
 
         terminalOutput.renderSpinner("Thinking...");
@@ -52,30 +105,26 @@ public class Bootstrap {
                 default -> {}
             }
         });
+        if (llmClient instanceof AutoCloseable ac) {
+            try { ac.close(); } catch (Exception _) {}
+        }
     }
 
     public void login() throws IOException {
-        var configPath = Path.of(System.getProperty("user.home"), ".jlaude", "config.json");
-        var configProvider = new FileConfigProvider(configPath);
-        var config = configProvider.load();
-        var terminalInput = new JLineTerminalInput();
-        promptAuthChoice(config, configProvider, terminalInput);
+        var ctx = loadContext();
+        promptAuthChoice(ctx.config(), ctx.configProvider(), ctx.terminalInput());
         System.out.println("Authentication configured.");
     }
 
     public Repl initialize() throws IOException {
-        var configPath = Path.of(System.getProperty("user.home"), ".jlaude", "config.json");
-        var configProvider = new FileConfigProvider(configPath);
-        var config = configProvider.load();
+        var ctx = loadContext();
+        var terminalOutput = new AnsiTerminalOutput(System.out, ctx.terminalInput().getTerminal());
 
-        var terminalInput = new JLineTerminalInput();
-        var terminalOutput = new AnsiTerminalOutput(System.out, terminalInput.getTerminal());
-
-        LlmClient llmClient = resolveLlmClient(config, configProvider, terminalInput);
+        LlmClient llmClient = resolveLlmClient(ctx.config(), ctx.configProvider(), ctx.terminalInput());
         if (llmClient instanceof ClaudeCliLlmClient cli) {
             cli.setActivityCallback(terminalOutput::pulse);
         }
-        var permissionHandler = new TerminalPermissionHandler(terminalInput::readLine);
+        var permissionHandler = new TerminalPermissionHandler(ctx.terminalInput()::readLine);
 
         var registry = new InMemoryToolRegistry();
         registry.register(new BashTool());
@@ -85,22 +134,21 @@ public class Bootstrap {
         registry.register(new GlobTool());
         registry.register(new GrepTool());
 
-        var systemPrompt = config.systemPrompt()
+        var systemPrompt = ctx.config().systemPrompt()
                 .orElse("You are Jlaude, an AI assistant for software engineering tasks. " +
                         "You have access to tools for reading, writing, and editing files, " +
                         "running bash commands, and searching codebases.");
 
-        return new Repl(terminalInput, terminalOutput, llmClient, registry,
+        return new Repl(ctx.terminalInput(), terminalOutput, llmClient, registry,
                 permissionHandler, systemPrompt, new TokenBudget(200_000, 16_000),
-                config.model());
+                ctx.config().model());
     }
 
     private LlmClient resolveLlmClient(JlaudeConfig config,
             FileConfigProvider configProvider, JLineTerminalInput terminalInput) {
 
         // If authMode is already set but permission mode is not, ask for it
-        if (config.authMode() != null && "oauth".equals(config.authMode())
-                && config.permissionMode() == null) {
+        if (config.authMode() == AuthMode.OAUTH && config.permissionMode() == null) {
             var permMode = promptPermissionMode(terminalInput);
             var updated = new JlaudeConfig(config.apiKey(), config.model(),
                     config.toolPermissions(), config.systemPrompt(), config.authMode(), permMode);
@@ -109,10 +157,10 @@ public class Bootstrap {
         }
 
         // If authMode is already set, use it
-        if ("oauth".equals(config.authMode())) {
+        if (config.authMode() == AuthMode.OAUTH) {
             return buildCliClient(config, terminalInput);
         }
-        if ("api_key".equals(config.authMode())) {
+        if (config.authMode() == AuthMode.API_KEY) {
             return new AnthropicLlmClient(new ApiKeyAuthProvider(config.apiKey()), config.model());
         }
 
@@ -142,7 +190,7 @@ public class Bootstrap {
                 System.exit(1);
             }
             var newConfig = new JlaudeConfig(apiKey.trim(), config.model(),
-                    config.toolPermissions(), config.systemPrompt(), "api_key", config.permissionMode());
+                    config.toolPermissions(), config.systemPrompt(), AuthMode.API_KEY, config.permissionMode());
             configProvider.save(newConfig);
             return new AnthropicLlmClient(new ApiKeyAuthProvider(apiKey.trim()), config.model());
         }
@@ -174,7 +222,7 @@ public class Bootstrap {
 
         var permMode = promptPermissionMode(terminalInput);
         var newConfig = new JlaudeConfig(config.apiKey(), config.model(),
-                config.toolPermissions(), config.systemPrompt(), "oauth", permMode);
+                config.toolPermissions(), config.systemPrompt(), AuthMode.OAUTH, permMode);
         configProvider.save(newConfig);
         return buildCliClient(newConfig, terminalInput);
     }
