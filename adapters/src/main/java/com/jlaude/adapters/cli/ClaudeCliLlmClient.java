@@ -3,6 +3,7 @@ package com.jlaude.adapters.cli;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.jlaude.domain.model.*;
+import com.jlaude.ports.JlaudeConfig;
 import com.jlaude.ports.LlmClient;
 
 import java.io.*;
@@ -17,9 +18,24 @@ import java.util.function.Consumer;
  * Keeps one process alive for multi-turn conversation with full context.
  * Manages tool permissions: user gets prompted on first use, can approve per-tool.
  */
-public final class ClaudeCliLlmClient implements LlmClient {
+public final class ClaudeCliLlmClient implements LlmClient, AutoCloseable {
 
     private static final ObjectMapper MAPPER = new ObjectMapper();
+
+    // JSON field names for CLI protocol
+    private static final String KEY_TYPE = "type";
+    private static final String KEY_SESSION_ID = "session_id";
+    private static final String KEY_MESSAGE = "message";
+    private static final String KEY_ROLE = "role";
+    private static final String KEY_CONTENT = "content";
+    private static final String KEY_USAGE = "usage";
+    private static final String KEY_INPUT_TOKENS = "input_tokens";
+    private static final String KEY_OUTPUT_TOKENS = "output_tokens";
+    private static final String KEY_CACHE_READ = "cache_read_input_tokens";
+    private static final String KEY_CACHE_CREATION = "cache_creation_input_tokens";
+    public static final String FILE_PATH = "file_path";
+    public static final String PATTERN = "pattern";
+    public static final String COMMAND = "command";
 
     private final String claudePath;
     private final String model;
@@ -29,8 +45,6 @@ public final class ClaudeCliLlmClient implements LlmClient {
     private Process process;
     private BufferedReader stdout;
     private BufferedWriter stdin;
-    private Thread stderrDrain;
-
     // Tools the user has approved during this session
     private final Set<String> approvedTools = new HashSet<>();
     // Callback to ask user for permission
@@ -70,12 +84,12 @@ public final class ClaudeCliLlmClient implements LlmClient {
 
             // Send user message via stdin
             var userMsg = MAPPER.createObjectNode();
-            userMsg.put("type", "user");
-            userMsg.put("session_id", "");
+            userMsg.put(KEY_TYPE, "user");
+            userMsg.put(KEY_SESSION_ID, "");
             userMsg.putNull("parent_tool_use_id");
-            var message = userMsg.putObject("message");
-            message.put("role", "user");
-            message.put("content", lastUserMessage);
+            var message = userMsg.putObject(KEY_MESSAGE);
+            message.put(KEY_ROLE, "user");
+            message.put(KEY_CONTENT, lastUserMessage);
 
             stdin.write(MAPPER.writeValueAsString(userMsg));
             stdin.newLine();
@@ -84,7 +98,7 @@ public final class ClaudeCliLlmClient implements LlmClient {
             // Read events until result
             var blocks = new ArrayList<ContentBlock>();
             var textBuffer = new StringBuilder();
-            readUntilResult(onEvent, blocks, textBuffer);
+            readUntilResult(onEvent, blocks, textBuffer, params.cancelled());
 
             if (!textBuffer.isEmpty()) {
                 blocks.add(new TextBlock(textBuffer.toString()));
@@ -100,15 +114,18 @@ public final class ClaudeCliLlmClient implements LlmClient {
     }
 
     private void readUntilResult(Consumer<StreamEvent> onEvent,
-                                  List<ContentBlock> blocks, StringBuilder textBuffer) throws IOException {
+                                 List<ContentBlock> blocks, StringBuilder textBuffer,
+                                 java.util.concurrent.atomic.AtomicBoolean cancelled) throws IOException {
         String line;
         while ((line = stdout.readLine()) != null) {
+            if (cancelled != null && cancelled.get()) return;
             if (line.isBlank()) continue;
             if (activityCallback != null) activityCallback.run();
 
             try {
                 var node = MAPPER.readTree(line);
-                var type = node.path("type").asText("");
+                var type = node.path(KEY_TYPE)
+                               .asText("");
 
                 switch (type) {
                     case "assistant" -> handleAssistantEvent(node, onEvent, blocks, textBuffer);
@@ -166,12 +183,12 @@ public final class ClaudeCliLlmClient implements LlmClient {
                                     List<ContentBlock> blocks, StringBuilder textBuffer) throws IOException {
         // Send a follow-up telling Claude to retry with approval
         var msg = MAPPER.createObjectNode();
-        msg.put("type", "user");
-        msg.put("session_id", "");
+        msg.put(KEY_TYPE, "user");
+        msg.put(KEY_SESSION_ID, "");
         msg.putNull("parent_tool_use_id");
-        var message = msg.putObject("message");
-        message.put("role", "user");
-        message.put("content",
+        var message = msg.putObject(KEY_MESSAGE);
+        message.put(KEY_ROLE, "user");
+        message.put(KEY_CONTENT,
                 "I've approved the " + toolName + " tool. Please retry the operation.");
 
         stdin.write(MAPPER.writeValueAsString(msg));
@@ -179,17 +196,18 @@ public final class ClaudeCliLlmClient implements LlmClient {
         stdin.flush();
 
         // Continue reading the new turn
-        readUntilResult(onEvent, blocks, textBuffer);
+        readUntilResult(onEvent, blocks, textBuffer, null);
     }
 
     private void handleAssistantEvent(JsonNode node, Consumer<StreamEvent> onEvent,
                                        List<ContentBlock> blocks, StringBuilder textBuffer) {
-        var message = node.path("message");
-        var content = message.path("content");
+        var message = node.path(KEY_MESSAGE);
+        var content = message.path(KEY_CONTENT);
         if (!content.isArray()) return;
 
         for (var block : content) {
-            var blockType = block.path("type").asText("");
+            var blockType = block.path(KEY_TYPE)
+                                 .asText("");
             switch (blockType) {
                 case "text" -> {
                     var text = block.path("text").asText("");
@@ -212,12 +230,17 @@ public final class ClaudeCliLlmClient implements LlmClient {
             }
         }
 
-        var usage = message.path("usage");
-        if (!usage.isMissingNode() && usage.path("output_tokens").asLong(0) > 0) {
-            long inputTokens = usage.path("input_tokens").asLong(0)
-                    + usage.path("cache_read_input_tokens").asLong(0)
-                    + usage.path("cache_creation_input_tokens").asLong(0);
-            long outputTokens = usage.path("output_tokens").asLong(0);
+        var usage = message.path(KEY_USAGE);
+        if (!usage.isMissingNode() && usage.path(KEY_OUTPUT_TOKENS)
+                                           .asLong(0) > 0) {
+            long inputTokens = usage.path(KEY_INPUT_TOKENS)
+                                    .asLong(0)
+                    + usage.path(KEY_CACHE_READ)
+                           .asLong(0)
+                    + usage.path(KEY_CACHE_CREATION)
+                           .asLong(0);
+            long outputTokens = usage.path(KEY_OUTPUT_TOKENS)
+                                     .asLong(0);
             onEvent.accept(new CostUpdate(new Cost(inputTokens, outputTokens, 0.0)));
         }
     }
@@ -231,11 +254,15 @@ public final class ClaudeCliLlmClient implements LlmClient {
                 textBuffer.setLength(0);
             }
             double costUsd = node.path("total_cost_usd").asDouble(0.0);
-            var usage = node.path("usage");
-            long inputTokens = usage.path("input_tokens").asLong(0)
-                    + usage.path("cache_read_input_tokens").asLong(0)
-                    + usage.path("cache_creation_input_tokens").asLong(0);
-            long outputTokens = usage.path("output_tokens").asLong(0);
+            var usage = node.path(KEY_USAGE);
+            long inputTokens = usage.path(KEY_INPUT_TOKENS)
+                                    .asLong(0)
+                    + usage.path(KEY_CACHE_READ)
+                           .asLong(0)
+                    + usage.path(KEY_CACHE_CREATION)
+                           .asLong(0);
+            long outputTokens = usage.path(KEY_OUTPUT_TOKENS)
+                                     .asLong(0);
             onEvent.accept(new CostUpdate(new Cost(inputTokens, outputTokens, costUsd)));
         } else if (subtype.startsWith("error")) {
             // error_max_turns, error_tool, etc. — not fatal, just end of turn
@@ -270,7 +297,8 @@ public final class ClaudeCliLlmClient implements LlmClient {
 
         var pb = new ProcessBuilder(command)
                 .directory(workingDir);
-        pb.environment().remove("ANTHROPIC_API_KEY");
+        pb.environment()
+          .remove(JlaudeConfig.ANTHROPIC_API_KEY_ENV);
         pb.environment().remove("ANTHROPIC_BASE_URL");
         pb.environment().remove("ANTHROPIC_AUTH_TOKEN");
 
@@ -278,24 +306,39 @@ public final class ClaudeCliLlmClient implements LlmClient {
         stdout = new BufferedReader(new InputStreamReader(process.getInputStream()));
         stdin = new BufferedWriter(new OutputStreamWriter(process.getOutputStream()));
 
-        // Drain stderr
-        stderrDrain = Thread.ofVirtual().start(() -> {
+        // Drain stderr in background
+        Thread.ofVirtual()
+              .start(() -> {
             try (var err = new BufferedReader(new InputStreamReader(process.getErrorStream()))) {
+                //noinspection StatementWithEmptyBody
                 while (err.readLine() != null) { /* discard */ }
-            } catch (Exception ignored) {}
+            } catch (Exception _) {
+            }
         });
 
         // Skip startup events (hooks, init) — they arrive before or after first user message
         // Don't block waiting for init; the first stream() call will handle all events
-        String line;
-        while (stdout.ready() && (line = stdout.readLine()) != null) {
-            // Drain any immediately available startup events
-            if (line.isBlank()) continue;
+        // Drain any immediately available startup events
+        //noinspection StatementWithEmptyBody
+        while (stdout.ready() && stdout.readLine() != null) {
         }
     }
 
     private void destroyProcess() {
         if (process != null) {
+            process.destroyForcibly();
+            process = null;
+        }
+    }
+
+    @Override
+    public void close() {
+        if (process != null && process.isAlive()) {
+            try {
+                stdin.close();
+                process.waitFor(3, java.util.concurrent.TimeUnit.SECONDS);
+            } catch (Exception _) {
+            }
             process.destroyForcibly();
             process = null;
         }
@@ -313,12 +356,12 @@ public final class ClaudeCliLlmClient implements LlmClient {
 
     private String summarizeTool(String toolName, JsonNode input) {
         return switch (toolName) {
-            case "Bash" -> input.path("command").asText("");
-            case "Read" -> input.path("file_path").asText("");
-            case "Write" -> input.path("file_path").asText("");
-            case "Edit" -> input.path("file_path").asText("");
-            case "Glob" -> input.path("pattern").asText("");
-            case "Grep" -> input.path("pattern").asText("");
+            case "Bash" -> input.path(COMMAND)
+                                .asText("");
+            case "Read", "Write", "Edit" -> input.path(FILE_PATH)
+                                                 .asText("");
+            case "Glob", "Grep" -> input.path(PATTERN)
+                                        .asText("");
             default -> input.toString().length() > 80
                     ? input.toString().substring(0, 80) + "..." : input.toString();
         };

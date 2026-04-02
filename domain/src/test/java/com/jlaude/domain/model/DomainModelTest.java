@@ -31,6 +31,32 @@ class DomainModelTest {
     }
 
     @Test
+    void toolResultBlockIsContentBlock() {
+        var block = new ToolResultBlock("tool-1", "file contents here", false);
+        assertThat(block).isInstanceOf(ContentBlock.class);
+        assertThat(block.toolUseId()).isEqualTo("tool-1");
+        assertThat(block.content()).isEqualTo("file contents here");
+        assertThat(block.isError()).isFalse();
+    }
+
+    @Test
+    void toolResultBlockErrorCase() {
+        var block = new ToolResultBlock("tool-2", "not found", true);
+        assertThat(block.isError()).isTrue();
+    }
+
+    @Test
+    void toolResultMessageIsMessage() {
+        var blocks = List.of(
+                new ToolResultBlock("t1", "output1", false),
+                new ToolResultBlock("t2", "error", true)
+        );
+        var msg = new ToolResultMessage(blocks);
+        assertThat(msg).isInstanceOf(Message.class);
+        assertThat(msg.toolResults()).hasSize(2);
+    }
+
+    @Test
     void toolResultHierarchyIsSealed() {
         var success = new ToolSuccess("output");
         var error = new ToolError("something went wrong");
@@ -57,14 +83,14 @@ class DomainModelTest {
         StreamEvent event = new TextDelta("hello");
 
         String result = switch (event) {
-            case TextDelta td -> "text: " + td.text();
-            case ToolUseStart ts -> "tool start: " + ts.toolName();
-            case ToolUseEnd te -> "tool end: " + te.toolId();
-            case ToolResultEvent tr -> "tool result";
-            case CostUpdate cu -> "cost: " + cu.cost().dollars();
-            case QueryComplete qc -> "complete";
-            case QueryError qe -> "error: " + qe.error();
-            case PermissionDenied pd -> "denied: " + pd.toolName();
+            case TextDelta(var text) -> "text: " + text;
+            case ToolUseStart(_, var toolName) -> "tool start: " + toolName;
+            case ToolUseEnd(var toolId, _) -> "tool end: " + toolId;
+            case ToolResultEvent _ -> "tool result";
+            case CostUpdate(var cost) -> "cost: " + cost.dollars();
+            case QueryComplete _ -> "complete";
+            case QueryError(var error) -> "error: " + error;
+            case PermissionDenied(var toolName, _, _, _) -> "denied: " + toolName;
         };
 
         assertThat(result).isEqualTo("text: hello");

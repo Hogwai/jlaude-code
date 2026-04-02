@@ -2,6 +2,7 @@ package com.jlaude.adapters.tools;
 
 import com.jlaude.domain.model.ToolError;
 import com.jlaude.domain.model.ToolSuccess;
+import com.jlaude.ports.ToolContext;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
@@ -36,5 +37,31 @@ class ReadToolTest {
         var result = new ReadTool().execute("{\"file_path\":\"/nonexistent/file.txt\"}", null);
         assertThat(result).isInstanceOf(ToolError.class);
         assertThat(((ToolError) result).error()).contains("not found");
+    }
+
+    @Test
+    void partialReadWithOffset() throws Exception {
+        var sb = new StringBuilder();
+        for (int i = 1; i <= 1000; i++) {
+            sb.append("Line ")
+              .append(i)
+              .append("\n");
+        }
+        var file = tempDir.resolve("large.txt");
+        Files.writeString(file, sb.toString());
+
+        var tool = new ReadTool();
+        var result = tool.execute("{\"file_path\":\"" + file + "\",\"offset\":500,\"limit\":3}", ctx());
+        assertThat(result).isInstanceOf(ToolSuccess.class);
+        var output = ((ToolSuccess) result).output();
+        assertThat(output).contains("500\tLine 500");
+        assertThat(output).contains("501\tLine 501");
+        assertThat(output).contains("502\tLine 502");
+        assertThat(output.lines()
+                         .count()).isEqualTo(3);
+    }
+
+    private ToolContext ctx() {
+        return new ToolContext(Path.of(System.getProperty("user.dir")), null, null);
     }
 }

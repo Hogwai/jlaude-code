@@ -1,6 +1,7 @@
 package com.jlaude.adapters.config;
 
 import com.jlaude.domain.model.PermissionLevel;
+import com.jlaude.ports.AuthMode;
 import com.jlaude.ports.JlaudeConfig;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
@@ -76,11 +77,11 @@ class FileConfigProviderTest {
         var provider = new FileConfigProvider(configFile);
 
         var config = new JlaudeConfig("", "claude-sonnet-4-5", Map.of(),
-                Optional.empty(), "oauth", null);
+                Optional.empty(), AuthMode.OAUTH, null);
         provider.save(config);
 
         var loaded = provider.load();
-        assertThat(loaded.authMode()).isEqualTo("oauth");
+        assertThat(loaded.authMode()).isEqualTo(AuthMode.OAUTH);
     }
 
     @Test

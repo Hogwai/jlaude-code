@@ -14,4 +14,7 @@ public interface TerminalOutput {
     void clear();
     void renderInputZone(String directory, String model);
     void renderSeparator();
+
+    default void pulse() {
+    }
 }

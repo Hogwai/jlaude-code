@@ -28,4 +28,15 @@ class MarkdownRendererTest {
     @Test void rendersItalicText() {
         assertThat(renderer.toAnsi("hello *world*")).isEqualTo("hello \033[3mworld\033[0m");
     }
+
+    @Test
+    void codeBlockContentNotTransformed() {
+        var renderer = new MarkdownRenderer();
+        var input = "Before\n```java\n**not bold** and `not inline`\n```\nAfter **bold**";
+        var result = renderer.toAnsi(input);
+        // Inside code block: **not bold** should NOT be bolded
+        assertThat(result).contains("**not bold**");
+        // Outside code block: **bold** SHOULD be bolded
+        assertThat(result).contains("\033[1mbold\033[0m");
+    }
 }

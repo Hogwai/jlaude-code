@@ -10,9 +10,12 @@ public record JlaudeConfig(
         String model,
         Map<String, PermissionLevel> toolPermissions,
         Optional<String> systemPrompt,
-        String authMode,
+        AuthMode authMode,
         String permissionMode
 ) {
+    public static final String ANTHROPIC_API_KEY_ENV = "ANTHROPIC_API_KEY";
+
+
     public String effectivePermissionMode() {
         return permissionMode != null && !permissionMode.isBlank()
                 ? permissionMode : "default";

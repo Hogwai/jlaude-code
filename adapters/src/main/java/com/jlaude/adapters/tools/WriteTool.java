@@ -14,6 +14,8 @@ import java.nio.file.Path;
 
 public class WriteTool implements Tool {
     private static final ObjectMapper MAPPER = new ObjectMapper();
+    private static final String PARAM_FILE_PATH = "file_path";
+    private static final String PARAM_CONTENT = "content";
 
     @Override public String name() { return "write"; }
     @Override public String displayName() { return "Write"; }
@@ -27,8 +29,18 @@ public class WriteTool implements Tool {
     public ToolResult execute(String input, ToolContext context) {
         try {
             var node = MAPPER.readTree(input);
-            var filePath = Path.of(node.get("file_path").asText());
-            var content = node.get("content").asText();
+            var filePath = Path.of(node.get(PARAM_FILE_PATH)
+                                       .asText());
+            var absolutePath = filePath.toAbsolutePath()
+                                       .normalize();
+            var workDir = context.workingDirectory()
+                                 .toAbsolutePath()
+                                 .normalize();
+            if (!absolutePath.startsWith(workDir)) {
+                return new ToolError("Cannot write outside working directory: " + filePath);
+            }
+            var content = node.get(PARAM_CONTENT)
+                              .asText();
             Files.createDirectories(filePath.getParent());
             Files.writeString(filePath, content);
             return new ToolSuccess("File written: " + filePath);

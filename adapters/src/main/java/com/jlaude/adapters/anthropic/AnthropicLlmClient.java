@@ -20,6 +20,7 @@ import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.CancellationException;
 import java.util.function.Consumer;
 
 public final class AnthropicLlmClient implements LlmClient {
@@ -34,12 +35,6 @@ public final class AnthropicLlmClient implements LlmClient {
         this.authProvider = authProvider;
         this.model = model;
         this.client = buildClient(authProvider);
-    }
-
-    public AnthropicLlmClient(AnthropicClient client, String model) {
-        this.authProvider = null;
-        this.model = model;
-        this.client = client;
     }
 
     private static AnthropicClient buildClient(AuthProvider authProvider) {
@@ -60,66 +55,53 @@ public final class AnthropicLlmClient implements LlmClient {
                 authProvider.refresh();
                 this.client = buildClient(authProvider);
             }
-
-            var sdkParams = toSdkCreateParams(params);
-            var accumulator = MessageAccumulator.create();
-
-            // Track current tool use blocks for assembling input JSON
-            var toolInputBuffers = new HashMap<Integer, StringBuilder>();
-            var toolIds = new HashMap<Integer, String>();
-            var toolNames = new HashMap<Integer, String>();
-
-            try (StreamResponse<RawMessageStreamEvent> stream = client.messages().createStreaming(sdkParams)) {
-                stream.stream().peek(accumulator::accumulate).forEach(event ->
-                    handleStreamEvent(event, onEvent, toolInputBuffers, toolIds, toolNames)
-                );
-            }
-
-            // Build the final AssistantMessage from the accumulated message
-            var finalMessage = accumulator.message();
-            var blocks = convertContentBlocks(finalMessage.content());
-
-            // Emit final cost update with input tokens
-            var usage = finalMessage.usage();
-            onEvent.accept(new CostUpdate(new Cost(
-                    usage.inputTokens(), usage.outputTokens(), 0.0
-            )));
-
-            onEvent.accept(new QueryComplete(new AssistantMessage(blocks)));
-
+            executeStream(params, onEvent);
+        } catch (java.util.concurrent.CancellationException _) {
+            // User canceled, just stop
         } catch (Exception e) {
-            if (authProvider != null && e.getMessage() != null
-                    && e.getMessage().contains("401")) {
+            if (authProvider != null && e.getMessage() != null && e.getMessage()
+                                                                   .contains("401")) {
                 try {
                     authProvider.refresh();
                     this.client = buildClient(authProvider);
-                    // Retry once with fresh client
-                    var retryParams = toSdkCreateParams(params);
-                    var retryAccumulator = MessageAccumulator.create();
-                    var retryToolInputBuffers = new HashMap<Integer, StringBuilder>();
-                    var retryToolIds = new HashMap<Integer, String>();
-                    var retryToolNames = new HashMap<Integer, String>();
-                    try (StreamResponse<RawMessageStreamEvent> retryStream =
-                             client.messages().createStreaming(retryParams)) {
-                        retryStream.stream().peek(retryAccumulator::accumulate).forEach(event ->
-                            handleStreamEvent(event, onEvent, retryToolInputBuffers, retryToolIds, retryToolNames)
-                        );
-                    }
-                    var finalMessage = retryAccumulator.message();
-                    var blocks = convertContentBlocks(finalMessage.content());
-                    var usage = finalMessage.usage();
-                    onEvent.accept(new CostUpdate(new Cost(
-                            usage.inputTokens(), usage.outputTokens(), 0.0)));
-                    onEvent.accept(new QueryComplete(new AssistantMessage(blocks)));
-                    return;
+                    executeStream(params, onEvent);
                 } catch (Exception retryEx) {
                     onEvent.accept(new QueryError(
                             "Session expired. Please re-run `claude login`. (" + retryEx.getMessage() + ")"));
-                    return;
                 }
+                return;
             }
-            onEvent.accept(new QueryError(e.getMessage() != null ? e.getMessage() : e.getClass().getSimpleName()));
+            onEvent.accept(new QueryError(e.getMessage() != null ? e.getMessage() : e.getClass()
+                                                                                     .getSimpleName()));
         }
+    }
+
+    private void executeStream(QueryParams params, Consumer<StreamEvent> onEvent) {
+        var sdkParams = toSdkCreateParams(params);
+        var accumulator = MessageAccumulator.create();
+        var toolInputBuffers = new HashMap<Integer, StringBuilder>();
+        var toolIds = new HashMap<Integer, String>();
+        var toolNames = new HashMap<Integer, String>();
+
+        try (StreamResponse<RawMessageStreamEvent> stream = client.messages()
+                                                                  .createStreaming(sdkParams)) {
+            stream.stream()
+                  .map(accumulator::accumulate)
+                  .forEach(event -> {
+                      if (params.cancelled()
+                                .get()) {
+                          throw new CancellationException("Stream cancelled");
+                      }
+                      handleStreamEvent(event, onEvent, toolInputBuffers, toolIds, toolNames);
+                  });
+        }
+
+        var finalMessage = accumulator.message();
+        var blocks = convertContentBlocks(finalMessage.content());
+        var usage = finalMessage.usage();
+        onEvent.accept(new CostUpdate(new Cost(
+                usage.inputTokens(), usage.outputTokens(), 0.0)));
+        onEvent.accept(new QueryComplete(new AssistantMessage(blocks)));
     }
 
     private void handleStreamEvent(RawMessageStreamEvent event, Consumer<StreamEvent> onEvent,
@@ -245,32 +227,32 @@ public final class AnthropicLlmClient implements LlmClient {
         var result = new ArrayList<MessageParam>();
         for (var message : messages) {
             switch (message) {
-                case UserMessage user -> result.add(
+                case UserMessage(var content) -> result.add(
                         MessageParam.builder()
                                 .role(MessageParam.Role.USER)
-                                .content(user.content())
+                                    .content(content)
                                 .build()
                 );
-                case AssistantMessage assistant -> {
+                case AssistantMessage(var blocks) -> {
                     var blockParams = new ArrayList<ContentBlockParam>();
-                    for (var block : assistant.blocks()) {
+                    for (var block : blocks) {
                         switch (block) {
-                            case com.jlaude.domain.model.TextBlock text -> blockParams.add(
+                            case com.jlaude.domain.model.TextBlock(var text) -> blockParams.add(
                                     ContentBlockParam.ofText(TextBlockParam.builder()
-                                            .text(text.text())
+                                                                           .text(text)
                                             .build())
                             );
-                            case com.jlaude.domain.model.ToolUseBlock toolUse -> {
+                            case com.jlaude.domain.model.ToolUseBlock(var toolId, var toolName, var input) -> {
                                 var inputBuilder = ToolUseBlockParam.Input.builder();
-                                var parsedInput = parseJsonMap(toolUse.input());
+                                var parsedInput = parseJsonMap(input);
                                 for (var entry : parsedInput.entrySet()) {
                                     inputBuilder.putAdditionalProperty(
                                             entry.getKey(), JsonValue.from(entry.getValue()));
                                 }
                                 blockParams.add(
                                     ContentBlockParam.ofToolUse(ToolUseBlockParam.builder()
-                                            .id(toolUse.toolId())
-                                            .name(toolUse.toolName())
+                                                                                 .id(toolId)
+                                                                                 .name(toolName)
                                             .input(inputBuilder.build())
                                             .build())
                                 );
@@ -278,10 +260,30 @@ public final class AnthropicLlmClient implements LlmClient {
                             case ThinkingBlock _ -> {
                                 // Thinking blocks are not sent back to the API
                             }
+                            case com.jlaude.domain.model.ToolResultBlock _ -> {
+                                // ToolResultBlock does not appear in AssistantMessage blocks
+                            }
                         }
                     }
                     result.add(MessageParam.builder()
                             .role(MessageParam.Role.ASSISTANT)
+                                           .contentOfBlockParams(blockParams)
+                                           .build()
+                    );
+                }
+                case ToolResultMessage(var toolResults) -> {
+                    var blockParams = new ArrayList<ContentBlockParam>();
+                    for (var tr : toolResults) {
+                        blockParams.add(
+                                ContentBlockParam.ofToolResult(ToolResultBlockParam.builder()
+                                                                                   .toolUseId(tr.toolUseId())
+                                                                                   .content(tr.content())
+                                                                                   .isError(tr.isError())
+                                                                                   .build())
+                        );
+                    }
+                    result.add(MessageParam.builder()
+                                           .role(MessageParam.Role.USER)
                             .contentOfBlockParams(blockParams)
                             .build()
                     );
@@ -294,12 +296,11 @@ public final class AnthropicLlmClient implements LlmClient {
         return result;
     }
 
-    @SuppressWarnings("unchecked")
     private static Map<String, Object> parseJsonMap(String json) {
         try {
             return MAPPER.readValue(json, new TypeReference<>() {
             });
-        } catch (Exception e) {
+        } catch (Exception _) {
             return Map.of();
         }
     }
