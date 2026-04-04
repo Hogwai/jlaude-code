@@ -1,9 +1,13 @@
 #
 # https://help.github.com/articles/dealing-with-line-endings/
 #
+# Default: treat as text, normalize to LF in the repo
+*               text=auto eol=lf
+
 # Linux start script should use lf
 /gradlew        text eol=lf
 
 # These are Windows script files and should use crlf
 *.bat           text eol=crlf
+*.cmd           text eol=crlf
 
