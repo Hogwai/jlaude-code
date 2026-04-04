@@ -37,7 +37,8 @@ public final class CredentialsReader {
                 return Optional.empty();
             }
             return Optional.of(new OAuthCredentials(accessToken, refreshToken, expiresAt));
-        } catch (Exception _) {
+        } catch (Exception e) {
+            System.err.println("Warning: failed to read credentials from " + credentialsFile + ": " + e.getMessage());
             return Optional.empty();
         }
     }

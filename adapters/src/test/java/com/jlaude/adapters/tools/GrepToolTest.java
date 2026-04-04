@@ -14,6 +14,8 @@ import static org.assertj.core.api.Assertions.assertThat;
 class GrepToolTest {
     @TempDir Path tempDir;
 
+    private String jsonPath(Path p) { return p.toString().replace("\\", "\\\\"); }
+
     private ToolContext ctx() {
         return new ToolContext(Path.of(System.getProperty("user.dir")), null, null);
     }
@@ -21,7 +23,7 @@ class GrepToolTest {
     @Test void findsMatchingLines() throws IOException {
         Files.writeString(tempDir.resolve("App.java"), "class App {\n    int count = 0;\n}");
         Files.writeString(tempDir.resolve("Test.java"), "class Test {\n    int count = 1;\n}");
-        var result = new GrepTool().execute("{\"pattern\":\"count\",\"path\":\"" + tempDir + "\"}", null);
+        var result = new GrepTool().execute("{\"pattern\":\"count\",\"path\":\"" + jsonPath(tempDir) + "\"}", null);
         assertThat(result).isInstanceOf(ToolSuccess.class);
         var output = ((ToolSuccess) result).output();
         assertThat(output).contains("count").contains("App.java").contains("Test.java");
@@ -29,7 +31,7 @@ class GrepToolTest {
 
     @Test void supportsRegexPatterns() throws IOException {
         Files.writeString(tempDir.resolve("code.java"), "int x = 42;\nString name = \"test\";\nint y = 99;");
-        var result = new GrepTool().execute("{\"pattern\":\"int \\\\w+ = \\\\d+\",\"path\":\"" + tempDir + "\"}", null);
+        var result = new GrepTool().execute("{\"pattern\":\"int \\\\w+ = \\\\d+\",\"path\":\"" + jsonPath(tempDir) + "\"}", null);
         assertThat(result).isInstanceOf(ToolSuccess.class);
         var output = ((ToolSuccess) result).output();
         assertThat(output).contains("int x = 42").contains("int y = 99");
@@ -39,7 +41,7 @@ class GrepToolTest {
     @Test void filtersWithGlobPattern() throws IOException {
         Files.writeString(tempDir.resolve("App.java"), "hello world");
         Files.writeString(tempDir.resolve("readme.md"), "hello world");
-        var result = new GrepTool().execute("{\"pattern\":\"hello\",\"path\":\"" + tempDir + "\",\"glob\":\"*.java\"}", null);
+        var result = new GrepTool().execute("{\"pattern\":\"hello\",\"path\":\"" + jsonPath(tempDir) + "\",\"glob\":\"*.java\"}", null);
         assertThat(result).isInstanceOf(ToolSuccess.class);
         var output = ((ToolSuccess) result).output();
         assertThat(output).contains("App.java");
@@ -54,7 +56,7 @@ class GrepToolTest {
         Files.writeString(tempDir.resolve("source.txt"), "findme here");
 
         var tool = new GrepTool();
-        var result = tool.execute("{\"pattern\":\"findme\",\"path\":\"" + tempDir + "\"}", ctx());
+        var result = tool.execute("{\"pattern\":\"findme\",\"path\":\"" + jsonPath(tempDir) + "\"}", ctx());
         assertThat(result).isInstanceOf(ToolSuccess.class);
         assertThat(((ToolSuccess) result).output()).contains("source.txt");
         assertThat(((ToolSuccess) result).output()).doesNotContain(".git");
@@ -66,7 +68,7 @@ class GrepToolTest {
         Files.writeString(tempDir.resolve("text.txt"), "Hello world");
 
         var tool = new GrepTool();
-        var result = tool.execute("{\"pattern\":\"Hello\",\"path\":\"" + tempDir + "\"}", ctx());
+        var result = tool.execute("{\"pattern\":\"Hello\",\"path\":\"" + jsonPath(tempDir) + "\"}", ctx());
         assertThat(result).isInstanceOf(ToolSuccess.class);
         assertThat(((ToolSuccess) result).output()).contains("text.txt");
         assertThat(((ToolSuccess) result).output()).doesNotContain("binary.bin");
@@ -83,7 +85,7 @@ class GrepToolTest {
         Files.writeString(tempDir.resolve("bigfile.txt"), sb.toString());
 
         var tool = new GrepTool();
-        var result = tool.execute("{\"pattern\":\"match\",\"path\":\"" + tempDir + "\"}", ctx());
+        var result = tool.execute("{\"pattern\":\"match\",\"path\":\"" + jsonPath(tempDir) + "\"}", ctx());
         assertThat(result).isInstanceOf(ToolSuccess.class);
         var output = ((ToolSuccess) result).output();
         assertThat(output).contains("... (");

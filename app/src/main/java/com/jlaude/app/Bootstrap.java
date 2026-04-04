@@ -130,11 +130,6 @@ public class Bootstrap {
         var terminalOutput = new AnsiTerminalOutput(System.out, terminalInput.getTerminal());
 
         LlmClient llmClient = resolveLlmClient(ctx.config(), ctx.configProvider(), terminalInput);
-        if (llmClient instanceof ClaudeCliLlmClient cli) {
-            cli.setActivityCallback(terminalOutput::pulse);
-        }
-        var permissionHandler = new TerminalPermissionHandler(terminalInput::readLine);
-
         var registry = new InMemoryToolRegistry();
         registry.register(new BashTool());
         registry.register(new ReadTool());
@@ -142,6 +137,39 @@ public class Bootstrap {
         registry.register(new EditTool());
         registry.register(new GlobTool());
         registry.register(new GrepTool());
+
+        if (llmClient instanceof ClaudeCliLlmClient cli) {
+            cli.setActivityCallback(terminalOutput::pulse);
+            // Mark denied tools and respect jlaude's permission levels
+            cli.setPermissionPrompter((toolName, summary) -> {
+                terminalOutput.markToolsDenied();
+                var tool = registry.findByName(toolName.toLowerCase());
+                if (tool.isPresent()) {
+                    return switch (tool.get().requiredPermission()) {
+                        case ALWAYS_ALLOW -> ClaudeCliLlmClient.PermissionAnswer.YES;
+                        case DENY -> ClaudeCliLlmClient.PermissionAnswer.NO;
+                        case ASK_USER -> askUser(terminalOutput, terminalInput, toolName, summary);
+                    };
+                }
+                return askUser(terminalOutput, terminalInput, toolName, summary);
+            });
+            // Execute denied tools locally via jlaude's own tool implementations
+            var toolContext = new com.jlaude.ports.ToolContext(
+                    Path.of(System.getProperty("user.dir")), null, null);
+            cli.setToolExecutor((toolName, toolInputJson) -> {
+                var tool = registry.findByName(toolName.toLowerCase());
+                if (tool.isEmpty()) return null;
+                terminalOutput.renderToolUse(toolName, toolInputJson);
+                var result = tool.get().execute(toolInputJson, toolContext);
+                terminalOutput.renderToolResult(result);
+                return switch (result) {
+                    case com.jlaude.domain.model.ToolSuccess(var output) -> output;
+                    case com.jlaude.domain.model.ToolError(var error) -> "ERROR: " + error;
+                };
+            });
+        }
+        var permissionHandler = new TerminalPermissionHandler(
+                prompt -> terminalInput.select(prompt, PERMISSION_OPTIONS, PERMISSION_SHORTCUTS));
 
         var systemPrompt = ctx.config().systemPrompt()
                 .orElse("You are Jlaude, an AI assistant for software engineering tasks. " +
@@ -271,6 +299,24 @@ public class Bootstrap {
             };
         });
         return client;
+    }
+
+    private static final List<String> PERMISSION_OPTIONS = List.of(
+            "Allow once", "Allow always", "Deny");
+    private static final List<Character> PERMISSION_SHORTCUTS = List.of('y', 'a', 'n');
+
+    private static ClaudeCliLlmClient.PermissionAnswer askUser(
+            AnsiTerminalOutput output, JLineTerminalInput input,
+            String toolName, String summary) {
+        output.prepareForInput();
+        int choice = input.select(
+                "  Claude wants to use " + toolName + ": " + summary,
+                PERMISSION_OPTIONS, PERMISSION_SHORTCUTS);
+        return switch (choice) {
+            case 0 -> ClaudeCliLlmClient.PermissionAnswer.YES;
+            case 1 -> ClaudeCliLlmClient.PermissionAnswer.ALWAYS;
+            default -> ClaudeCliLlmClient.PermissionAnswer.NO;
+        };
     }
 
     private static final boolean IS_WINDOWS = System.getProperty("os.name", "")

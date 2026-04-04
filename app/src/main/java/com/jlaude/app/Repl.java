@@ -21,6 +21,7 @@ public class Repl implements AutoCloseable {
     private final String model;
     private final List<Message> history = new ArrayList<>();
     private final AtomicBoolean cancelled = new AtomicBoolean(false);
+    private final java.util.Set<String> sessionApprovedTools = new java.util.HashSet<>();
 
     public Repl(TerminalInput input, TerminalOutput output, LlmClient llm,
                 ToolRegistry tools, PermissionHandler permissions,
@@ -153,6 +154,9 @@ public class Repl implements AutoCloseable {
             if (toolUses.isEmpty()) break;
 
             var toolResultBlocks = new ArrayList<ToolResultBlock>();
+            if (output instanceof com.jlaude.adapters.terminal.AnsiTerminalOutput ansi) {
+                ansi.prepareForInput();
+            }
             for (var toolUse : toolUses) {
                 var tool = tools.findByName(toolUse.toolName());
                 if (tool.isEmpty()) {
@@ -160,7 +164,15 @@ public class Repl implements AutoCloseable {
                     toolResultBlocks.add(new ToolResultBlock(toolUse.toolId(), "Unknown tool: " + toolUse.toolName(), true));
                     continue;
                 }
-                var decision = permissions.request(tool.get(), toolUse.input());
+                PermissionDecision decision;
+                if (sessionApprovedTools.contains(toolUse.toolName())) {
+                    decision = PermissionDecision.ALLOW_ONCE;
+                } else {
+                    decision = permissions.request(tool.get(), toolUse.input());
+                    if (decision == PermissionDecision.ALLOW_ALWAYS) {
+                        sessionApprovedTools.add(toolUse.toolName());
+                    }
+                }
                 if (decision == PermissionDecision.DENY) {
                     output.renderToolResult(new ToolError("Permission denied"));
                     toolResultBlocks.add(new ToolResultBlock(toolUse.toolId(), "Permission denied", true));

@@ -224,17 +224,53 @@ public class AnsiTerminalOutput implements TerminalOutput {
         for (int i = start; i < toolEntries.size(); i++) {
             var entry = toolEntries.get(i);
             if (entry.error != null) {
-                out.println(RED + "  ✗ " + entry.toolName + RESET + DIM + " " + entry.summary + RESET);
+                out.println(RED + "  X " + entry.toolName + RESET + DIM + " " + entry.summary + RESET);
+            } else if (entry.denied) {
+                out.println(YELLOW + "  - " + RESET + DIM + entry.toolName + " " + entry.summary + RESET);
             } else if (entry.done) {
-                out.println(GREEN + "  ✓ " + RESET + CYAN + entry.toolName + RESET + DIM + " " + entry.summary + RESET);
+                out.println(GREEN + "  + " + RESET + CYAN + entry.toolName + RESET + DIM + " " + entry.summary + RESET);
             } else {
-                out.println(YELLOW + "  ⠸ " + RESET + CYAN + entry.toolName + RESET + DIM + " " + entry.summary + RESET);
+                out.println(YELLOW + "  * " + RESET + CYAN + entry.toolName + RESET + DIM + " " + entry.summary + RESET);
             }
             count++;
         }
 
         out.flush();
         renderedToolLines = count;
+    }
+
+    /** Mark all current tool entries as denied and redraw. */
+    public void markToolsDenied() {
+        synchronized (lock) {
+            for (var entry : toolEntries) {
+                if (!entry.done) {
+                    entry.done = true;
+                    entry.denied = true;
+                }
+            }
+            if (!toolEntries.isEmpty()) {
+                redrawToolZone();
+            }
+        }
+    }
+
+    /** Flush the tool zone and clear spinner, preparing for interactive input. */
+    public void prepareForInput() {
+        clearSpinner(); // Stop spinner first, outside lock (join safely)
+        synchronized (lock) {
+            if (inToolZone) {
+                for (var entry : toolEntries) {
+                    entry.done = true;
+                }
+                if (!toolEntries.isEmpty()) {
+                    redrawToolZone();
+                    out.println();
+                }
+                toolEntries.clear();
+                renderedToolLines = 0;
+                inToolZone = false;
+            }
+        }
     }
 
     private void flushToolZone() {
@@ -289,6 +325,7 @@ public class AnsiTerminalOutput implements TerminalOutput {
         final String toolName;
         final String summary;
         boolean done;
+        boolean denied;
         String error;
 
         ToolEntry(String toolName, String summary, boolean done) {

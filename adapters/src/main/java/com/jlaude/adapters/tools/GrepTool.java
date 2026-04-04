@@ -69,7 +69,9 @@ public class GrepTool implements Tool {
                                 results.add(relative + ":" + (i + 1) + ":" + lines.get(i));
                             }
                         }
-                    } catch (IOException _) {}
+                    } catch (IOException e) {
+                        results.add("[skipped: " + relative + " (" + e.getMessage() + ")]");
+                    }
                     return FileVisitResult.CONTINUE;
                 }
             });

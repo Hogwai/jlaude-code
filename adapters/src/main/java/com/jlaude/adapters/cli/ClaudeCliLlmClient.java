@@ -49,8 +49,11 @@ public final class ClaudeCliLlmClient implements LlmClient, AutoCloseable {
     private final Set<String> approvedTools = new HashSet<>();
     // Callback to ask user for permission
     private PermissionPrompter permissionPrompter;
+    // Callback to execute denied tools locally
+    private ToolExecutor toolExecutor;
     // Heartbeat callback — called on every NDJSON line received
     private Runnable activityCallback;
+    private Thread stderrDrainer;
 
     public ClaudeCliLlmClient(String claudePath, String model, String permissionMode) {
         this(claudePath, model, permissionMode, new File(System.getProperty("user.dir")));
@@ -65,6 +68,10 @@ public final class ClaudeCliLlmClient implements LlmClient, AutoCloseable {
 
     public void setPermissionPrompter(PermissionPrompter prompter) {
         this.permissionPrompter = prompter;
+    }
+
+    public void setToolExecutor(ToolExecutor executor) {
+        this.toolExecutor = executor;
     }
 
     public void setActivityCallback(Runnable callback) {
@@ -98,7 +105,11 @@ public final class ClaudeCliLlmClient implements LlmClient, AutoCloseable {
             // Read events until result
             var blocks = new ArrayList<ContentBlock>();
             var textBuffer = new StringBuilder();
-            readUntilResult(onEvent, blocks, textBuffer, params.cancelled());
+            var outcome = ReadOutcome.DENIED;
+            int maxRetries = 10;
+            while (outcome == ReadOutcome.DENIED && maxRetries-- > 0) {
+                outcome = readUntilResult(onEvent, blocks, textBuffer, params.cancelled());
+            }
 
             if (!textBuffer.isEmpty()) {
                 blocks.add(new TextBlock(textBuffer.toString()));
@@ -113,12 +124,18 @@ public final class ClaudeCliLlmClient implements LlmClient, AutoCloseable {
         }
     }
 
-    private void readUntilResult(Consumer<StreamEvent> onEvent,
+    private ReadOutcome readUntilResult(Consumer<StreamEvent> onEvent,
                                  List<ContentBlock> blocks, StringBuilder textBuffer,
                                  java.util.concurrent.atomic.AtomicBoolean cancelled) throws IOException {
-        String line;
-        while ((line = stdout.readLine()) != null) {
-            if (cancelled != null && cancelled.get()) return;
+        // Buffer text that follows tool_use blocks — it may be about denials
+        // and should not be shown if we're going to handle denials locally
+        boolean hasToolUse = false;
+        var deferredText = new StringBuilder();
+
+        while (true) {
+            if (cancelled != null && cancelled.get()) return ReadOutcome.DONE;
+            String line = stdout.readLine();
+            if (line == null) break;
             if (line.isBlank()) continue;
             if (activityCallback != null) activityCallback.run();
 
@@ -128,15 +145,30 @@ public final class ClaudeCliLlmClient implements LlmClient, AutoCloseable {
                                .asText("");
 
                 switch (type) {
-                    case "assistant" -> handleAssistantEvent(node, onEvent, blocks, textBuffer);
+                    case "assistant" -> {
+                        hasToolUse |= nodeHasToolUse(node);
+                        if (hasToolUse) {
+                            handleAssistantEventDeferred(node, onEvent, blocks, textBuffer, deferredText);
+                        } else {
+                            handleAssistantEvent(node, onEvent, blocks, textBuffer);
+                        }
+                    }
                     case "result" -> {
-                        handleResultEvent(node, onEvent, blocks, textBuffer);
-                        // Check permission denials and handle retry
                         var denials = node.path("permission_denials");
                         if (denials.isArray() && !denials.isEmpty()) {
+                            // Discard deferred text (it's about denials)
+                            textBuffer.setLength(0);
+                            blocks.clear();
                             handleDenials(denials, onEvent, blocks, textBuffer);
+                            return ReadOutcome.DENIED;
+                        } else {
+                            // Flush deferred text — no denials, safe to show
+                            if (!deferredText.isEmpty()) {
+                                onEvent.accept(new TextDelta(deferredText.toString()));
+                            }
+                            handleResultEvent(node, onEvent, blocks, textBuffer);
+                            return ReadOutcome.DONE;
                         }
-                        return;
                     }
                     // Ignore system, hook, rate_limit_event, user (tool results from Claude)
                 }
@@ -144,44 +176,104 @@ public final class ClaudeCliLlmClient implements LlmClient, AutoCloseable {
                 // Skip unparseable lines
             }
         }
+        return ReadOutcome.DONE;
+    }
+
+    private boolean nodeHasToolUse(JsonNode node) {
+        var content = node.path(KEY_MESSAGE).path(KEY_CONTENT);
+        if (!content.isArray()) return false;
+        for (var block : content) {
+            if ("tool_use".equals(block.path(KEY_TYPE).asText(""))) return true;
+        }
+        return false;
+    }
+
+    /** Like handleAssistantEvent but defers text output (doesn't emit TextDelta). */
+    private void handleAssistantEventDeferred(JsonNode node, Consumer<StreamEvent> onEvent,
+                                               List<ContentBlock> blocks, StringBuilder textBuffer,
+                                               StringBuilder deferredText) {
+        var message = node.path(KEY_MESSAGE);
+        var content = message.path(KEY_CONTENT);
+        if (!content.isArray()) return;
+
+        for (var block : content) {
+            var blockType = block.path(KEY_TYPE).asText("");
+            switch (blockType) {
+                case "text" -> {
+                    var text = block.path("text").asText("");
+                    if (!text.isEmpty()) {
+                        textBuffer.append(text);
+                        deferredText.append(text); // Buffer, don't emit
+                    }
+                }
+                case "tool_use" -> {
+                    if (!textBuffer.isEmpty()) {
+                        blocks.add(new TextBlock(textBuffer.toString()));
+                        textBuffer.setLength(0);
+                    }
+                    var toolId = block.path("id").asText("");
+                    var toolName = block.path("name").asText("");
+                    var input = block.path("input").toString();
+                    onEvent.accept(new ToolUseStart(toolId, toolName));
+                    onEvent.accept(new ToolUseEnd(toolId, input));
+                }
+            }
+        }
+
+        // Still emit cost/usage events
+        var usage = message.path(KEY_USAGE);
+        if (!usage.isMissingNode() && usage.path(KEY_OUTPUT_TOKENS).asLong(0) > 0) {
+            long inputTokens = usage.path(KEY_INPUT_TOKENS).asLong(0)
+                    + usage.path(KEY_CACHE_READ).asLong(0)
+                    + usage.path(KEY_CACHE_CREATION).asLong(0);
+            long outputTokens = usage.path(KEY_OUTPUT_TOKENS).asLong(0);
+            onEvent.accept(new CostUpdate(new Cost(inputTokens, outputTokens, 0.0)));
+        }
     }
 
     private void handleDenials(JsonNode denials, Consumer<StreamEvent> onEvent,
                                 List<ContentBlock> blocks, StringBuilder textBuffer) throws IOException {
-        if (permissionPrompter == null) return;
+        if (permissionPrompter == null || toolExecutor == null) return;
+
+        // Track tools approved in this batch (single "y" approves all same-tool denials)
+        var batchApproved = new HashSet<String>();
+        String successResult = null;
 
         for (var denial : denials) {
+            // Stop as soon as one command succeeds — no need to try the other variants
+            if (successResult != null) break;
+
             var toolName = denial.path("tool_name").asText("");
             var toolInput = denial.path("tool_input");
+            var toolInputJson = toolInput.toString();
             var summary = summarizeTool(toolName, toolInput);
 
-            if (approvedTools.contains(toolName)) {
-                // Already approved this session — auto-retry
-                retryWithApproval(toolName, onEvent, blocks, textBuffer);
-                return;
+            boolean approved;
+            if (approvedTools.contains(toolName) || batchApproved.contains(toolName)) {
+                approved = true;
+            } else {
+                var decision = permissionPrompter.ask(toolName, summary);
+                switch (decision) {
+                    case ALWAYS -> { approvedTools.add(toolName); batchApproved.add(toolName); approved = true; }
+                    case YES -> { batchApproved.add(toolName); approved = true; }
+                    default -> approved = false;
+                }
             }
 
-            var decision = permissionPrompter.ask(toolName, summary);
-            switch (decision) {
-                case YES -> {
-                    retryWithApproval(toolName, onEvent, blocks, textBuffer);
-                    return;
-                }
-                case ALWAYS -> {
-                    approvedTools.add(toolName);
-                    retryWithApproval(toolName, onEvent, blocks, textBuffer);
-                    return;
-                }
-                case NO -> {
-                    // Do nothing, Claude already got the denial
+            if (approved) {
+                var result = toolExecutor.execute(toolName, toolInputJson);
+                if (result != null && !result.startsWith("ERROR:")) {
+                    successResult = "[" + toolName + "] " + summary + "\n" + result + "\n\n";
                 }
             }
         }
+
+        if (successResult != null) {
+            sendToolResults(successResult);
+        }
     }
 
-    private void retryWithApproval(String toolName, Consumer<StreamEvent> onEvent,
-                                    List<ContentBlock> blocks, StringBuilder textBuffer) throws IOException {
-        // Send a follow-up telling Claude to retry with approval
+    private void sendToolResults(String results) throws IOException {
         var msg = MAPPER.createObjectNode();
         msg.put(KEY_TYPE, "user");
         msg.put(KEY_SESSION_ID, "");
@@ -189,14 +281,11 @@ public final class ClaudeCliLlmClient implements LlmClient, AutoCloseable {
         var message = msg.putObject(KEY_MESSAGE);
         message.put(KEY_ROLE, "user");
         message.put(KEY_CONTENT,
-                "I've approved the " + toolName + " tool. Please retry the operation.");
+                "Tool results:\n\n" + results);
 
         stdin.write(MAPPER.writeValueAsString(msg));
         stdin.newLine();
         stdin.flush();
-
-        // Continue reading the new turn
-        readUntilResult(onEvent, blocks, textBuffer, null);
     }
 
     private void handleAssistantEvent(JsonNode node, Consumer<StreamEvent> onEvent,
@@ -307,7 +396,7 @@ public final class ClaudeCliLlmClient implements LlmClient, AutoCloseable {
         stdin = new BufferedWriter(new OutputStreamWriter(process.getOutputStream()));
 
         // Drain stderr in background
-        Thread.ofVirtual()
+        stderrDrainer = Thread.ofVirtual()
               .start(() -> {
             try (var err = new BufferedReader(new InputStreamReader(process.getErrorStream()))) {
                 //noinspection StatementWithEmptyBody
@@ -327,6 +416,9 @@ public final class ClaudeCliLlmClient implements LlmClient, AutoCloseable {
     private void destroyProcess() {
         if (process != null) {
             process.destroyForcibly();
+            if (stderrDrainer != null) {
+                try { stderrDrainer.join(500); } catch (InterruptedException _) { Thread.currentThread().interrupt(); }
+            }
             process = null;
         }
     }
@@ -340,6 +432,9 @@ public final class ClaudeCliLlmClient implements LlmClient, AutoCloseable {
             } catch (Exception _) {
             }
             process.destroyForcibly();
+            if (stderrDrainer != null) {
+                try { stderrDrainer.join(1000); } catch (InterruptedException _) { Thread.currentThread().interrupt(); }
+            }
             process = null;
         }
     }
@@ -367,9 +462,17 @@ public final class ClaudeCliLlmClient implements LlmClient, AutoCloseable {
         };
     }
 
+    private enum ReadOutcome { DONE, DENIED }
+
     /** Callback for asking the user about tool permissions. */
     public interface PermissionPrompter {
         PermissionAnswer ask(String toolName, String summary);
+    }
+
+    /** Callback for executing a denied tool locally via jlaude's own tool implementations. */
+    public interface ToolExecutor {
+        /** Execute a tool and return its output. Returns null if the tool is unknown. */
+        String execute(String toolName, String toolInputJson);
     }
 
     public enum PermissionAnswer { YES, NO, ALWAYS }
