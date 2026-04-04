@@ -104,10 +104,19 @@ cd jlaude-code
 
 ### Native binary (from source)
 
+**Linux / macOS:**
 ```bash
 sdk install java 25.0.2-graalce     # install GraalVM CE 25
 ./jlaude-native.sh build            # compile native binary
 ./jlaude-native.sh                   # run it
+```
+
+**Windows:**
+```bat
+winget install Oracle.GraalVM.JDK.25
+set JAVA_HOME=C:\path\to\graalvm-jdk-25
+jlaude-native.bat build
+jlaude-native.bat
 ```
 
 ### Launcher scripts
@@ -115,7 +124,8 @@ sdk install java 25.0.2-graalce     # install GraalVM CE 25
 | Script | Purpose |
 |--------|---------|
 | `jlaude.sh` | Development launcher. Sets `JAVA_HOME` to SDKMAN Java 25 and runs via Gradle. |
-| `jlaude-native.sh` | Native binary launcher. Builds via GraalVM if needed, then runs the binary. |
+| `jlaude-native.sh` | Native binary launcher (Linux/macOS). Builds via GraalVM if needed, then runs the binary. |
+| `jlaude-native.bat` | Native binary launcher (Windows). Uses `GRAALVM_HOME` or `JAVA_HOME`; builds via `gradlew.bat nativeCompile` then runs `jlaude.exe`. |
 
 ---
 

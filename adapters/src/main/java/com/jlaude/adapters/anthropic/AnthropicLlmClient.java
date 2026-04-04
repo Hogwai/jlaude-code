@@ -27,7 +27,7 @@ public final class AnthropicLlmClient implements LlmClient {
 
     private static final ObjectMapper MAPPER = new ObjectMapper();
 
-    private AnthropicClient client;
+    private volatile AnthropicClient client;
     private final String model;
     private final AuthProvider authProvider;
 

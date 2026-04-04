@@ -15,10 +15,12 @@ import static org.assertj.core.api.Assertions.assertThat;
 class ReadToolTest {
     @TempDir Path tempDir;
 
+    private String jsonPath(Path p) { return p.toString().replace("\\", "\\\\"); }
+
     @Test void readsFileContent() throws IOException {
         var file = tempDir.resolve("test.txt");
         Files.writeString(file, "line1\nline2\nline3");
-        var result = new ReadTool().execute("{\"file_path\":\"" + file + "\"}", null);
+        var result = new ReadTool().execute("{\"file_path\":\"" + jsonPath(file) + "\"}", null);
         assertThat(result).isInstanceOf(ToolSuccess.class);
         assertThat(((ToolSuccess) result).output()).contains("1\tline1").contains("2\tline2").contains("3\tline3");
     }
@@ -26,7 +28,7 @@ class ReadToolTest {
     @Test void readsWithOffsetAndLimit() throws IOException {
         var file = tempDir.resolve("test.txt");
         Files.writeString(file, "line1\nline2\nline3\nline4\nline5");
-        var result = new ReadTool().execute("{\"file_path\":\"" + file + "\",\"offset\":2,\"limit\":2}", null);
+        var result = new ReadTool().execute("{\"file_path\":\"" + jsonPath(file) + "\",\"offset\":2,\"limit\":2}", null);
         assertThat(result).isInstanceOf(ToolSuccess.class);
         var output = ((ToolSuccess) result).output();
         assertThat(output).contains("2\tline2").contains("3\tline3");
@@ -51,7 +53,7 @@ class ReadToolTest {
         Files.writeString(file, sb.toString());
 
         var tool = new ReadTool();
-        var result = tool.execute("{\"file_path\":\"" + file + "\",\"offset\":500,\"limit\":3}", ctx());
+        var result = tool.execute("{\"file_path\":\"" + jsonPath(file) + "\",\"offset\":500,\"limit\":3}", ctx());
         assertThat(result).isInstanceOf(ToolSuccess.class);
         var output = ((ToolSuccess) result).output();
         assertThat(output).contains("500\tLine 500");

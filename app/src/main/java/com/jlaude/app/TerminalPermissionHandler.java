@@ -4,17 +4,21 @@ import com.jlaude.ports.PermissionDecision;
 import com.jlaude.ports.PermissionHandler;
 import com.jlaude.ports.Tool;
 
-import java.util.function.Function;
-
 public class TerminalPermissionHandler implements PermissionHandler {
-    private final Function<String, String> promptReader;
+    /** Returns the selected option index (0=allow once, 1=allow always, 2+=deny). */
+    @FunctionalInterface
+    public interface PermissionSelector {
+        int select(String prompt);
+    }
 
-    public TerminalPermissionHandler(Function<String, String> promptReader) {
-        this.promptReader = promptReader;
+    private final PermissionSelector selector;
+
+    public TerminalPermissionHandler(PermissionSelector selector) {
+        this.selector = selector;
     }
 
     @Override
-    public PermissionDecision request(Tool tool, String input) {
+    public PermissionDecision request(Tool tool, String toolInput) {
         return switch (tool.requiredPermission()) {
             case ALWAYS_ALLOW -> PermissionDecision.ALLOW_ONCE;
             case DENY -> PermissionDecision.DENY;
@@ -23,8 +27,11 @@ public class TerminalPermissionHandler implements PermissionHandler {
     }
 
     private PermissionDecision promptUser(Tool tool) {
-        var answer = promptReader.apply("Allow " + tool.displayName() + "? [y/n] ");
-        if (answer != null && answer.strip().equalsIgnoreCase("y")) return PermissionDecision.ALLOW_ONCE;
-        return PermissionDecision.DENY;
+        int choice = selector.select("  Allow " + tool.displayName() + "?");
+        return switch (choice) {
+            case 0 -> PermissionDecision.ALLOW_ONCE;
+            case 1 -> PermissionDecision.ALLOW_ALWAYS;
+            default -> PermissionDecision.DENY;
+        };
     }
 }
